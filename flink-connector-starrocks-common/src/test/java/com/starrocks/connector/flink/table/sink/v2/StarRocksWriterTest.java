@@ -21,7 +21,7 @@
 
 package com.starrocks.connector.flink.table.sink.v2;
 
-import org.apache.flink.api.connector.sink2.Sink;
+import org.apache.flink.metrics.MetricGroup;
 
 import com.starrocks.connector.flink.table.sink.ExactlyOnceLabelGeneratorSnapshot;
 import com.starrocks.connector.flink.table.sink.LingeringTransactionAborterTest.MockStreamLoader;
@@ -32,14 +32,12 @@ import com.starrocks.data.load.stream.TransactionStatus;
 import com.starrocks.data.load.stream.properties.StreamLoadProperties;
 import com.starrocks.data.load.stream.v2.StreamLoadListener;
 import com.starrocks.data.load.stream.v2.StreamLoadManagerV2;
-import mockit.Expectations;
 import mockit.Mock;
 import mockit.MockUp;
 import mockit.Mocked;
 import org.junit.Test;
 
 import java.util.Collections;
-import java.util.OptionalLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.Assert.assertEquals;
@@ -47,7 +45,7 @@ import static org.junit.Assert.assertEquals;
 public class StarRocksWriterTest {
 
     @Mocked
-    private Sink.InitContext initContext;
+    private MetricGroup metricGroup;
 
     @Mocked
     private RecordSerializationSchema<Object> serializationSchema;
@@ -55,11 +53,6 @@ public class StarRocksWriterTest {
     @Test
     public void testRestoredLabelsContinueFromSnapshot() throws Exception {
         AtomicReference<LabelGeneratorFactory> factoryGivenToManager = mockSinkManager(null);
-        // Restore from checkpoint 5. The mocked context reports subtask 0.
-        new Expectations() {{
-            initContext.getRestoredCheckpointId();
-            result = OptionalLong.of(5L);
-        }};
         StarRocksSinkOptions sinkOptions = buildExactlyOnceSinkOptions()
                 // Skip the abort, which would ask StarRocks about the transactions.
                 .withProperty("sink.exactly-once.enable-abort-lingering-txn", "false")
@@ -69,7 +62,8 @@ public class StarRocksWriterTest {
         StarRocksWriterState recoveredState = new StarRocksWriterState(Collections.singletonList(
                 new ExactlyOnceLabelGeneratorSnapshot(5L, "db", "table", "prefix", 1, 0, 4L)));
 
-        new StarRocksWriter<>(sinkOptions, initContext, null, serializationSchema, null,
+        // Restore subtask 0 of 1 from checkpoint 5.
+        new StarRocksWriter<>(sinkOptions, 5L, 1, 0, metricGroup, null, serializationSchema, null,
                 Collections.singletonList(recoveredState));
 
         // The writer goes on from label 4. That is where LingeringTransactionAborter starts
@@ -81,18 +75,14 @@ public class StarRocksWriterTest {
     public void testFirstWriteChecksTablesNotInSinkOptions() throws Exception {
         MockStreamLoader streamLoader = new MockStreamLoader();
         AtomicReference<LabelGeneratorFactory> factoryGivenToManager = mockSinkManager(streamLoader);
-        // Restore from checkpoint 5. The mocked context reports subtask 0.
-        new Expectations() {{
-            initContext.getRestoredCheckpointId();
-            result = OptionalLong.of(5L);
-        }};
         StarRocksSinkOptions sinkOptions = buildExactlyOnceSinkOptions().build();
         // The job also writes to db.other, which is not in the sink options. An earlier restore
         // from checkpoint 5 began a transaction on it with label number 6, and failed.
         String lingeringLabel = "prefix-other-0-6";
         streamLoader.addLabelStatus("db", "other", lingeringLabel, TransactionStatus.PREPARED);
 
-        new StarRocksWriter<>(sinkOptions, initContext, null, serializationSchema, null,
+        // Restore subtask 0 of 1 from checkpoint 5.
+        new StarRocksWriter<>(sinkOptions, 5L, 1, 0, metricGroup, null, serializationSchema, null,
                 Collections.emptyList());
 
         factoryGivenToManager.get().create("db", "other");

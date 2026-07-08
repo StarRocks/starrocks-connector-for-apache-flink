@@ -21,7 +21,6 @@
 
 package com.starrocks.connector.flink.table.sink.v2;
 
-import org.apache.flink.api.common.serialization.SerializationSchema;
 import org.apache.flink.api.connector.sink2.Sink;
 
 import com.starrocks.connector.flink.table.sink.ExactlyOnceLabelGeneratorSnapshot;
@@ -49,10 +48,9 @@ public class StarRocksSinkTest {
         // Replace only the writer constructor, which would otherwise connect to StarRocks,
         // and record the state the sink hands to it.
         AtomicReference<Collection<StarRocksWriterState>> stateGivenToWriter = new AtomicReference<>();
-        new MockUp<StarRocksWriter<?>>() {
+        new MockUp<StarRocksWriterAdapter<?>>() {
             @Mock
             public void $init(StarRocksSinkOptions sinkOptions, Sink.InitContext context,
-                              SerializationSchema.InitializationContext schemaContext,
                               RecordSerializationSchema<?> serializationSchema,
                               StreamLoadProperties streamLoadProperties,
                               Collection<StarRocksWriterState> recoveredState) {
