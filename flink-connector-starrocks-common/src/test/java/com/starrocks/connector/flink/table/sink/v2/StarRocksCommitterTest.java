@@ -125,4 +125,42 @@ public class StarRocksCommitterTest {
         committer.commit(Collections.singletonList(commitRequest));
         assertEquals(2, numCommits.get());
     }
+
+    @Test
+    public void testCommitFailureIsSkippedWhenIgnoringCommitErrors() throws Exception {
+        // Replace the sink manager methods that would connect to StarRocks. Every commit fails.
+        AtomicInteger numCommits = new AtomicInteger();
+        new MockUp<StreamLoadManagerV2>() {
+            @Mock
+            public void $init(StreamLoadProperties properties, boolean enableAutoCommit) {
+            }
+
+            @Mock
+            public void init() {
+            }
+
+            @Mock
+            public boolean commit(StreamLoadSnapshot snapshot) {
+                numCommits.incrementAndGet();
+                return false;
+            }
+        };
+        StarRocksSinkOptions ignoringOptions = StarRocksSinkOptions.builder()
+                .withProperty("jdbc-url", "jdbc:mysql://127.0.0.1:9030")
+                .withProperty("load-url", "127.0.0.1:8030")
+                .withProperty("username", "root")
+                .withProperty("password", "")
+                .withProperty("database-name", "db")
+                .withProperty("table-name", "table")
+                .withProperty("sink.semantic", "exactly-once")
+                .withProperty("sink.label-prefix", "prefix")
+                .withProperty("sink.max-retries", "2")
+                .withProperty("sink.exactly-once.ignore-commit-error", "true")
+                .build();
+        StarRocksCommitter committer = new StarRocksCommitter(ignoringOptions, null);
+
+        // The transactions are skipped after all tries, so the job goes on.
+        committer.commit(Collections.singletonList(commitRequest));
+        assertEquals(3, numCommits.get());
+    }
 }
