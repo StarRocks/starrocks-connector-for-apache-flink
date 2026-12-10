@@ -20,7 +20,8 @@ TAG="v$VERSION"
 MVN=(${CUSTOM_MVN:-mvn})
 MAVEN_REPO="${MAVEN_REPO:-$HOME/.m2/repository}"
 cd "$REPO_ROOT"
-require_jdk8 02   # the SDK installed here is shaded into the release jars (see lib.sh)
+SDK_JAVA_HOME="$(sdk_java_home "$REPO_ROOT")"
+require_maven_jdk 02 "$SDK_JAVA_HOME" "$(java_major "$SDK_JAVA_HOME")"   # the SDK installed here is shaded into the release jars (see lib.sh)
 
 git rev-parse -q --verify "refs/tags/$TAG" >/dev/null || die "tag $TAG not found — run 01_tag.sh first"
 require_clean_tree "$REPO_ROOT" "the tag must be checked out from a clean tree"
@@ -29,8 +30,8 @@ info "Checking out $TAG (detached HEAD) so all builds carry the tag's commit"
 git checkout --quiet "$TAG"
 EXPECTED_COMMIT="$(git rev-parse HEAD)"
 
-info "Installing the stream-load SDK from the tag into $MAVEN_REPO"
-( cd starrocks-stream-load-sdk && "${MVN[@]}" clean install -DskipTests )
+info "Installing the stream-load SDK from the tag into $MAVEN_REPO (on JDK $(java_major "$SDK_JAVA_HOME"), the oldest connector runtime)"
+( cd starrocks-stream-load-sdk && JAVA_HOME="$SDK_JAVA_HOME" "${MVN[@]}" clean install -DskipTests )
 
 # Verify the artifact the connector build will actually shade in.
 verify_installed_sdk "$REPO_ROOT" "$EXPECTED_COMMIT"
