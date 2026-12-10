@@ -36,9 +36,8 @@ import org.apache.flink.runtime.state.FunctionSnapshotContext;
 import org.apache.flink.streaming.api.checkpoint.CheckpointedFunction;
 import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;
 import org.apache.flink.table.api.DataTypes;
-import org.apache.flink.table.catalog.ResolvedSchema;
+import org.apache.flink.table.api.Schema;
 import org.apache.flink.table.data.RowData;
-import org.apache.flink.table.types.DataType;
 
 import com.starrocks.connector.flink.StarRocksSource;
 import com.starrocks.connector.flink.it.StarRocksITTestBase;
@@ -145,7 +144,7 @@ public class StarRocksSourceFailoverITTest extends StarRocksITTestBase {
         sourceConf.set(StarRocksSourceOptions.DATABASE_NAME, DB_NAME);
         sourceConf.set(StarRocksSourceOptions.TABLE_NAME, tableName);
         StarRocksSourceOptions options = new StarRocksSourceOptions(sourceConf, sourceConf.toMap());
-        ResolvedSchema schema = ResolvedSchema.physical(new String[] {"c0"}, new DataType[] {DataTypes.INT()});
+        Schema schema = Schema.newBuilder().column("c0", DataTypes.INT()).build();
 
         // chained, so checkpoint barriers are not stuck behind buffered records
         env.fromSource(StarRocksSource.source(schema, options), WatermarkStrategy.noWatermarks(), "StarRocks Source")

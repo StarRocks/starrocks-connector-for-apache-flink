@@ -22,14 +22,15 @@ Unlike the JDBC connector provided by Flink, the Flink connector of StarRocks su
 
 | Connector | Flink                         | StarRocks     | Java | Scala     |
 |-----------|-------------------------------|---------------| ---- |-----------|
-| 1.2.17    | 2.0,2.1,2.2,2.3               | 2.1 and later| 11   | 2.12      |
+| 1.2.18    | 2.0,2.1,2.2,2.3               | 2.1 and later| 11   | 2.12      |
+| 1.2.18    | 1.16,1.17,1.18,1.19,1.20      | 2.1 and later| 8    | 2.11,2.12 |
 | 1.2.17    | 1.16,1.17,1.18,1.19,1.20      | 2.1 and later| 8    | 2.11,2.12 |
 | 1.2.16    | 1.16,1.17,1.18,1.19,1.20      | 2.1 and later| 8    | 2.11,2.12 |
 | 1.2.15    | 1.16,1.17,1.18,1.19,1.20      | 2.1 and later| 8    | 2.11,2.12 |
 
 > **NOTE**
 >
-> Since 1.2.17 the connector also supports Flink 2.0+. It is still published as
+> Since 1.2.18 the connector also supports Flink 2.0+. It is still published as
 > `com.starrocks:flink-connector-starrocks`; the `_flink-<version>` suffix of the version selects the
 > build for your Flink version, as before. Flink 2.x builds need Java 11+.
 
@@ -114,8 +115,8 @@ Follow these steps to deploy the Flink connector:
 | scan.params.query-timeout-s | No       | STRING    | The maximum amount of time after which the read task times out. The timeout duration is checked during task execution. Unit: seconds. Default value: `600`. If no read result is returned after the time duration elapses, the read task stops. |
 | scan.params.mem-limit-byte  | No       | STRING    | The maximum amount of memory allowed per query on each BE. Unit: bytes. Default value: `1073741824`, equal to 1 GB. |
 | scan.max-retries            | No       | STRING    | The maximum number of times that the read task can be retried upon failures. Default value: `1`. If the number of times that the read task is retried exceeds this limit, the read task returns errors. On Flink 2.x with `scan.replan-on-failure` enabled, a split that fails to open is also retried up to this many times, each time with a new query plan. |
-| scan.replan-on-failure      | No       | BOOLEAN   | Supported since 1.2.17, on Flink 2.x only. Whether to read a split that fails to open with a new query plan, retried up to `scan.max-retries` times. Default value: `false`. The rows of that split can then be newer than the rows of the splits read before. See [Checkpoints and restore on Flink 2.x](#checkpoints-and-restore-on-flink-2x). |
-| scan.parallelism            | No       | INT       | Supported since 1.2.17, on Flink 2.x only. The parallelism of the source. If not set, the source takes the parallelism of the job. Set it to the number of BEs to read every BE at once without changing the parallelism of the rest of the job. See [Checkpoints and restore on Flink 2.x](#checkpoints-and-restore-on-flink-2x). |
+| scan.replan-on-failure      | No       | BOOLEAN   | Supported since 1.2.18, on Flink 2.x only. Whether to read a split that fails to open with a new query plan, retried up to `scan.max-retries` times. Default value: `false`. The rows of that split can then be newer than the rows of the splits read before. See [Checkpoints and restore on Flink 2.x](#checkpoints-and-restore-on-flink-2x). |
+| scan.parallelism            | No       | INT       | Supported since 1.2.18, on Flink 2.x only. The parallelism of the source. If not set, the source takes the parallelism of the job. Set it to the number of BEs to read every BE at once without changing the parallelism of the rest of the job. See [Checkpoints and restore on Flink 2.x](#checkpoints-and-restore-on-flink-2x). |
 
 The following parameters apply only to reading data by using DataStream API.
 
@@ -340,7 +341,7 @@ When you read data by using Flink SQL, take note of the following points:
 
    > **NOTE**
    >
-   > This example targets Flink 1.x. On Flink 2.x, build a `ResolvedSchema` instead of a `TableSchema` and add
+   > This example targets Flink 1.x. On Flink 2.x, build a `Schema` with `Schema.newBuilder()` instead of a `TableSchema` and add
    > the source with `env.fromSource(StarRocksSource.source(schema, options), WatermarkStrategy.noWatermarks(), "StarRocks Source")`,
    > because Flink 2.x removed `TableSchema` and `addSource`.
 

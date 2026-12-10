@@ -29,6 +29,7 @@ import com.starrocks.connector.flink.table.sink.StarRocksSinkOptions;
 import com.starrocks.data.load.stream.LabelGeneratorFactory;
 import com.starrocks.data.load.stream.StreamLoader;
 import com.starrocks.data.load.stream.TransactionStatus;
+import com.starrocks.data.load.stream.mergecommit.MetricListener;
 import com.starrocks.data.load.stream.properties.StreamLoadProperties;
 import com.starrocks.data.load.stream.v2.StreamLoadListener;
 import com.starrocks.data.load.stream.v2.StreamLoadManagerV2;
@@ -63,8 +64,8 @@ public class StarRocksWriterTest {
                 new ExactlyOnceLabelGeneratorSnapshot(5L, "db", "table", "prefix", 1, 0, 4L)));
 
         // Restore subtask 0 of 1 from checkpoint 5.
-        new StarRocksWriter<>(sinkOptions, 5L, 1, 0, metricGroup, null, serializationSchema, null,
-                Collections.singletonList(recoveredState));
+        new StarRocksWriter<>(sinkOptions, 5L, new DefaultStarRocksSinkContext(1, 0, sinkOptions), metricGroup,
+                null, serializationSchema, null, Collections.singletonList(recoveredState));
 
         // The writer goes on from label 4. That is where LingeringTransactionAborter starts
         // to look for lingering transactions if the job restores from checkpoint 5 again.
@@ -82,8 +83,8 @@ public class StarRocksWriterTest {
         streamLoader.addLabelStatus("db", "other", lingeringLabel, TransactionStatus.PREPARED);
 
         // Restore subtask 0 of 1 from checkpoint 5.
-        new StarRocksWriter<>(sinkOptions, 5L, 1, 0, metricGroup, null, serializationSchema, null,
-                Collections.emptyList());
+        new StarRocksWriter<>(sinkOptions, 5L, new DefaultStarRocksSinkContext(1, 0, sinkOptions), metricGroup,
+                null, serializationSchema, null, Collections.emptyList());
 
         factoryGivenToManager.get().create("db", "other");
         assertEquals(TransactionStatus.ABORTED, streamLoader.getLoadStatus("db", "other", lingeringLabel));
@@ -100,6 +101,10 @@ public class StarRocksWriterTest {
 
             @Mock
             public void setStreamLoadListener(StreamLoadListener streamLoadListener) {
+            }
+
+            @Mock
+            public void setMetricListener(MetricListener metricListener) {
             }
 
             @Mock

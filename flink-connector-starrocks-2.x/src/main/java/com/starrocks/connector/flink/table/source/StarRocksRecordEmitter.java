@@ -22,14 +22,26 @@ package com.starrocks.connector.flink.table.source;
 
 import org.apache.flink.api.connector.source.SourceOutput;
 import org.apache.flink.connector.base.source.reader.RecordEmitter;
+import org.apache.flink.metrics.Counter;
+import org.apache.flink.metrics.MetricGroup;
 import org.apache.flink.table.data.GenericRowData;
 import org.apache.flink.table.data.RowData;
 
 public class StarRocksRecordEmitter
         implements RecordEmitter<GenericRowData, RowData, StarRocksSourceSplit> {
 
+    // same metric as the 1.x StarRocksDynamicSourceFunction
+    static final String TOTAL_SCANNED_ROWS = "totalScannedRows";
+
+    private final Counter totalScannedRows;
+
+    public StarRocksRecordEmitter(MetricGroup metricGroup) {
+        this.totalScannedRows = metricGroup.counter(TOTAL_SCANNED_ROWS);
+    }
+
     @Override
     public void emitRecord(GenericRowData element, SourceOutput<RowData> output, StarRocksSourceSplit splitState) {
+        totalScannedRows.inc();
         output.collect(element);
     }
 }

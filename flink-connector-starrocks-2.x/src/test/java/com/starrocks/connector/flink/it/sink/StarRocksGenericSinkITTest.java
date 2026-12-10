@@ -21,7 +21,7 @@ import org.apache.flink.configuration.Configuration;
 import org.apache.flink.configuration.RestartStrategyOptions;
 import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;
 import org.apache.flink.table.api.DataTypes;
-import org.apache.flink.table.catalog.ResolvedSchema;
+import org.apache.flink.table.api.Schema;
 import org.junit.Ignore;
 import org.junit.Test;
 
@@ -85,9 +85,10 @@ public class StarRocksGenericSinkITTest extends StarRocksSinkBaseTest {
         env.setParallelism(1);
         env.fromElements(TEST_DATA)
             .sinkTo(StarRocksSink.sink(
-                ResolvedSchema.physical(
-                    new String[]{"score", "name"},
-                    new org.apache.flink.table.types.DataType[]{DataTypes.INT(), DataTypes.VARCHAR(20)}),
+                Schema.newBuilder()
+                    .column("score", DataTypes.INT())
+                    .column("name", DataTypes.VARCHAR(20))
+                    .build(),
                 OPTIONS,
                 (slots, te) -> {
                     slots[0] = te.score;
@@ -108,11 +109,11 @@ public class StarRocksGenericSinkITTest extends StarRocksSinkBaseTest {
         // env.setParallelism(1);
         // env.fromElements(TEST_DATA)
         //     .addSink(StarRocksSink.sink(
-        //         ResolvedSchema.builder()
-        //             .field("k1", DataTypes.TINYINT())
-        //             .field("k2", DataTypes.DECIMAL(10, 2))
-        //             .field("v1", DataTypes.CHAR(10))
-        //             .field("v2", DataTypes.INT())
+        //         Schema.newBuilder()
+        //             .column("k1", DataTypes.TINYINT())
+        //             .column("k2", DataTypes.DECIMAL(10, 2))
+        //             .column("v1", DataTypes.CHAR(10))
+        //             .column("v2", DataTypes.INT())
         //             .build(),
         //         StarRocksSinkOptions.builder()
         //             .withProperty("jdbc-url", "jdbc:mysql://172.26.92.139:28533")

@@ -32,6 +32,7 @@ import com.starrocks.connector.flink.table.source.StarRocksSourceOptions;
 
 import org.apache.flink.api.common.eventtime.WatermarkStrategy;
 import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;
+import org.apache.flink.table.api.Schema;
 import org.apache.flink.table.api.bridge.java.StreamTableEnvironment;
 import org.apache.flink.table.data.RowData;
 
@@ -54,7 +55,7 @@ public class StarRocksDynamicTableSourceITTest extends StarRocksSourceBaseTest {
             }
         };
         StreamExecutionEnvironment env = StreamExecutionEnvironment.getExecutionEnvironment();
-        List<RowData> dList = env.fromSource(StarRocksSource.source(TABLE_SCHEMA, OPTIONS_WITH_COLUMN_IS_COUNT), WatermarkStrategy.noWatermarks(), "StarRocks Source").setParallelism(5).executeAndCollect(50);
+        List<RowData> dList = env.fromSource(StarRocksSource.source(Schema.newBuilder().fromResolvedSchema(TABLE_SCHEMA).build(), OPTIONS_WITH_COLUMN_IS_COUNT), WatermarkStrategy.noWatermarks(), "StarRocks Source").setParallelism(5).executeAndCollect(50);
         assertTrue(dList.size() == dataCount);
     }
 

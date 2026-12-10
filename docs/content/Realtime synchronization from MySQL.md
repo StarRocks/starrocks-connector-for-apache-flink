@@ -20,7 +20,7 @@
       sh build.sh 1.16
       ```
 
-3. Go to the `flink-connector-starrocks-1.x/target/` directory to find the Flink connector JAR file, such as `flink-connector-starrocks-1.2.17_flink-1.16-SNAPSHOT.jar`, generated upon compilation.
+3. Go to the `flink-connector-starrocks-1.x/target/` directory to find the Flink connector JAR file, such as `flink-connector-starrocks-1.2.18_flink-1.16-SNAPSHOT.jar`, generated upon compilation.
 
 
 ## Prerequisites

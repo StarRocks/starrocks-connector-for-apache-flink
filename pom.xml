@@ -21,7 +21,7 @@ limitations under the License.
 
     <groupId>com.starrocks</groupId>
     <artifactId>flink-connector-starrocks-parent</artifactId>
-    <version>1.2.17-SNAPSHOT</version>
+    <version>1.2.18-SNAPSHOT</version>
     <packaging>pom</packaging>
 
     <name>StarRocks Flink Connector Parent</name>

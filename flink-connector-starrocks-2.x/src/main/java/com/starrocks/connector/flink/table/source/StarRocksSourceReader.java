@@ -39,7 +39,7 @@ public class StarRocksSourceReader extends SingleThreadMultiplexSourceReaderBase
             SourceReaderContext readerContext) {
         super(
                 () -> new StarRocksSplitReader(sourceOptions, columnRichInfos, selectColumns, planner),
-                new StarRocksRecordEmitter(),
+                new StarRocksRecordEmitter(readerContext.metricGroup()),
                 readerContext.getConfiguration(),
                 readerContext);
     }

@@ -48,9 +48,7 @@ import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;
 import org.apache.flink.table.api.DataTypes;
 import org.apache.flink.table.api.Table;
 import org.apache.flink.table.api.TableResult;
-import org.apache.flink.table.catalog.Column;
-import org.apache.flink.table.catalog.ResolvedSchema;
-import org.apache.flink.table.catalog.UniqueConstraint;
+import org.apache.flink.table.api.Schema;
 import org.apache.flink.table.api.bridge.java.StreamTableEnvironment;
 import org.apache.flink.table.data.RowData;
 import org.apache.flink.types.Row;
@@ -541,13 +539,12 @@ public class StarRocksITTest extends StarRocksITTestBase {
                 .withProperty("scan.be-host-mapping-list", STARROCKS_CLUSTER.getBeUrlMapping())
                 .build();
 
-        ResolvedSchema tableSchema = new ResolvedSchema(
-                java.util.Arrays.asList(
-                    Column.physical("runoob_id", DataTypes.BIGINT().notNull()),
-                    Column.physical("runoob_title", DataTypes.STRING()),
-                    Column.physical("runoob_author", DataTypes.STRING())),
-                java.util.Collections.emptyList(),
-                UniqueConstraint.primaryKey("pk_runoob_id", java.util.Arrays.asList("runoob_id")));
+        Schema tableSchema = Schema.newBuilder()
+                .column("runoob_id", DataTypes.BIGINT().notNull())
+                .column("runoob_title", DataTypes.STRING())
+                .column("runoob_author", DataTypes.STRING())
+                .primaryKeyNamed("pk_runoob_id", "runoob_id")
+                .build();
 
         StarRocksSinkOptions sinkOptions = StarRocksSinkOptions.builder()
                 .withProperty("jdbc-url", getJdbcUrl())

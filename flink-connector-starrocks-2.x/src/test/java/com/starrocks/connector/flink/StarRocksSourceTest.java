@@ -17,10 +17,10 @@ package com.starrocks.connector.flink;
 import org.apache.flink.api.connector.source.Source;
 import org.apache.flink.configuration.Configuration;
 import org.apache.flink.table.api.DataTypes;
-import org.apache.flink.table.catalog.ResolvedSchema;
+import org.apache.flink.table.api.Schema;
 import org.apache.flink.table.data.RowData;
-import org.apache.flink.table.types.DataType;
 
+import com.starrocks.connector.flink.catalog.StarRocksUtils;
 import com.starrocks.connector.flink.table.source.StarRocksFlinkSource;
 import com.starrocks.connector.flink.table.source.StarRocksSourceCommonFunc;
 import com.starrocks.connector.flink.table.source.StarRocksSourceOptions;
@@ -98,7 +98,7 @@ public class StarRocksSourceTest {
         StarRocksSourceOptions options = new StarRocksSourceOptions(baseConf(), baseConf().toMap());
 
         StarRocksFlinkSource source = new StarRocksFlinkSource(
-                options, schema(), null, -1, null, StarRocksSourceQueryType.QueryCount);
+                options, StarRocksUtils.toResolvedSchema(schema()), null, -1, null, StarRocksSourceQueryType.QueryCount);
 
         assertNull(field(source, "countExpression"));
         assertEquals("select count(*) from `test_db`.`test_table`",
@@ -112,7 +112,8 @@ public class StarRocksSourceTest {
         StarRocksSourceOptions options = new StarRocksSourceOptions(conf, conf.toMap());
 
         // what the table source passes when the planner pushed no projection
-        StarRocksFlinkSource source = new StarRocksFlinkSource(options, schema(), null, -1, null, null);
+        StarRocksFlinkSource source = new StarRocksFlinkSource(
+                options, StarRocksUtils.toResolvedSchema(schema()), null, -1, null, null);
 
         SelectColumn[] selectColumns = (SelectColumn[]) field(source, "selectColumns");
         assertEquals("select `c1`,`c3` from `test_db`.`test_table`",
@@ -131,10 +132,12 @@ public class StarRocksSourceTest {
         return conf;
     }
 
-    private static ResolvedSchema schema() {
-        return ResolvedSchema.physical(
-                new String[] {"c1", "c2", "c3"},
-                new DataType[] {DataTypes.INT(), DataTypes.BIGINT(), DataTypes.STRING()});
+    private static Schema schema() {
+        return Schema.newBuilder()
+                .column("c1", DataTypes.INT())
+                .column("c2", DataTypes.BIGINT())
+                .column("c3", DataTypes.STRING())
+                .build();
     }
 
     private static Object field(Object source, String name) throws Exception {

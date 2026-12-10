@@ -21,12 +21,16 @@
 package com.starrocks.connector.flink.catalog;
 
 import org.apache.flink.configuration.Configuration;
+import org.apache.flink.table.api.Schema;
 import org.apache.flink.table.catalog.ResolvedSchema;
 import org.apache.flink.table.catalog.CatalogBaseTable;
 import org.apache.flink.table.catalog.Column;
 import org.apache.flink.table.catalog.ObjectPath;
 import org.apache.flink.table.catalog.ResolvedCatalogBaseTable;
+import org.apache.flink.table.catalog.UniqueConstraint;
 import org.apache.flink.table.catalog.exceptions.CatalogException;
+import org.apache.flink.table.types.AbstractDataType;
+import org.apache.flink.table.types.DataType;
 import org.apache.flink.table.types.logical.RowType;
 import org.apache.flink.util.Preconditions;
 
@@ -49,6 +53,35 @@ public class StarRocksUtils {
                 physicalColumns,
                 Collections.emptyList(),
                 schema.getPrimaryKey().orElse(null));
+    }
+
+    // the DataStream API has no planner to resolve a Schema, so only physical columns
+    // declared with a DataType are accepted
+    public static ResolvedSchema toResolvedSchema(Schema schema) {
+        List<Column> columns = new ArrayList<>();
+        for (Schema.UnresolvedColumn column : schema.getColumns()) {
+            if (!(column instanceof Schema.UnresolvedPhysicalColumn)) {
+                throw new IllegalArgumentException(String.format(
+                        "Column '%s' is not a physical column. Only physical columns are supported, "
+                                + "so declare it as one with a DataType, such as DataTypes.INT().",
+                        column.getName()));
+            }
+            AbstractDataType<?> dataType = ((Schema.UnresolvedPhysicalColumn) column).getDataType();
+            if (!(dataType instanceof DataType)) {
+                throw new IllegalArgumentException(String.format(
+                        "The type of column '%s' must be a DataType, such as DataTypes.INT().",
+                        column.getName()));
+            }
+            columns.add(Column.physical(column.getName(), (DataType) dataType));
+        }
+        if (!schema.getWatermarkSpecs().isEmpty()) {
+            throw new IllegalArgumentException(
+                    "Watermarks are not supported in the schema. Set them with a WatermarkStrategy.");
+        }
+        UniqueConstraint primaryKey = schema.getPrimaryKey()
+                .map(pk -> UniqueConstraint.primaryKey(pk.getConstraintName(), pk.getColumnNames()))
+                .orElse(null);
+        return new ResolvedSchema(columns, Collections.emptyList(), primaryKey);
     }
 
     public static StarRocksTable toStarRocksTable(
