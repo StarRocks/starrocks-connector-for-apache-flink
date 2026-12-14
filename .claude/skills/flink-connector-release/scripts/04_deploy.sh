@@ -39,9 +39,8 @@ marked="$(head -1 "$MARKER")"
 # The commit alone isn't enough: deploy.sh rebuilds from the worktree, and git-commit-id stamps
 # HEAD, so a dirty tree would publish uncommitted bytes that still report the tag commit (05 can't
 # catch it). Require a clean tree so the published bytes equal what 03 verified.
-[ -z "$(git status --porcelain)" ] \
-  || die "working tree not clean (uncommitted or untracked files) — deploy must build the exact verified bytes; commit/stash/clean and re-run 03"
-pass "verification marker matches current commit, and the working tree is clean"
+pass "verification marker matches current commit"
+require_clean_tree "$REPO_ROOT" "deploy must build the exact verified bytes (re-run 03 after cleaning up)"
 
 mapfile -t VERSIONS < <(resolve_versions "$REPO_ROOT" "$@")
 [ "${#VERSIONS[@]}" -gt 0 ] || die "no Flink versions resolved — is common.sh updated to support 'supported-minor-versions'?"
@@ -66,6 +65,15 @@ pass "all requested versions ($(IFS=,; echo "${VERSIONS[*]}")) were verified by 
 verify_installed_sdk "$REPO_ROOT" "$EXPECTED_COMMIT"
 pass "the locally-installed SDK still matches the tag"
 
+# Gate 1d: every version must have its release JDK before anything is published, so a missing JDK
+# cannot stop the run halfway through.
+# deploy.sh rebuilds before publishing, so a lost JAVA8_HOME / JAVA11_HOME here would publish a jar built
+# on the wrong JDK that only 05 notices, after it is immutable on Central. (see lib.sh)
+require_release_jdks 04 "$REPO_ROOT" "${VERSIONS[@]}"
+declare -A JDK_HOME
+for m in "${VERSIONS[@]}"; do JDK_HOME[$m]="$(release_java_home "$REPO_ROOT" "$m")"; done
+pass "release JDKs found for all requested versions"
+
 # Gate 2: explicit human confirmation, because this cannot be undone.
 echo
 warn "About to PUBLISH to Maven Central (cannot be undone):"
@@ -83,7 +91,7 @@ pin_local_snapshots
 declare -a RESULT; overall=0
 for m in "${VERSIONS[@]}"; do
   info "──────── deploy flink $m (via deploy.sh) ────────"
-  if bash deploy.sh "$m"; then
+  if JAVA_HOME="${JDK_HOME[$m]}" bash deploy.sh "$m"; then
     pass "published flink $m"; RESULT+=("$m PUBLISHED")
   else
     fail "deploy.sh FAILED for flink $m"; RESULT+=("$m FAILED"); overall=1

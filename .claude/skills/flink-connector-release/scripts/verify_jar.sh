@@ -75,6 +75,40 @@ case "$list" in
   *)                   no  "SDK classes ($SDK_CLASS_PATH) not found in jar" ;;
 esac
 
+# --- build JDK ---------------------------------------------------------------
+# Each Flink version must be built on its release JDK (see release_jdk in lib.sh): JDK 8 for Flink 1.x,
+# JDK 11 for Flink 2.x. The MANIFEST records the JDK Maven ran on: maven-jar-plugin < 3.2 (Maven 3.8's
+# default) writes `Build-Jdk: 1.8.0_x`; 3.2 and later (Maven 3.9's default) write only `Build-Jdk-Spec`,
+# the java.specification.version, which is `1.8` on JDK 8 and `11` on JDK 11. Build-Jdk decides when
+# present; a jar with neither entry cannot prove its JDK and fails. The Flink version comes from
+# [expected_version], or else from the jar's name.
+# Every stage of these pipelines reads to EOF (no early-exiting `q`/head), so a MANIFEST bigger than a
+# pipe buffer cannot kill a stage with SIGPIPE under `pipefail`; a missing MANIFEST reads as empty.
+flink_minor="$(basename "${EXPECTED_VERSION:-$JAR}" .jar)"
+flink_minor="${flink_minor##*_flink-}"
+flink_minor="${flink_minor%-SNAPSHOT}"
+jdk="$(release_jdk "$(resolve_repo)" "$flink_minor" 2>/dev/null || true)"
+case "$jdk" in 8) jdk_spec=1.8 ;; *) jdk_spec="$jdk" ;; esac
+manifest="$(unzip -p "$JAR" META-INF/MANIFEST.MF 2>/dev/null | tr -d '\r' || true)"
+mf_value() { printf '%s\n' "$manifest" | sed -n "s/^$1: *//p" | sed -n 1p; }
+build_jdk="$(mf_value Build-Jdk)"
+build_jdk_spec="$(mf_value Build-Jdk-Spec)"
+if [ -z "$jdk" ]; then
+  no "cannot tell the release JDK of flink '$flink_minor' — pass the expected version, e.g. 1.2.15_flink-1.18"
+elif [ -n "$build_jdk" ]; then
+  case "$build_jdk" in
+    "$jdk_spec"|"$jdk_spec".*) yes "built on JDK $jdk (Build-Jdk: $build_jdk)" ;;
+    *) no "built with Build-Jdk: $build_jdk, not $jdk_spec — rebuild on JDK $jdk (set JAVA${jdk}_HOME)" ;;
+  esac
+elif [ -n "$build_jdk_spec" ]; then
+  case "$build_jdk_spec" in
+    "$jdk_spec") yes "built on JDK $jdk (Build-Jdk-Spec: $build_jdk_spec)" ;;
+    *) no "built with Build-Jdk-Spec: $build_jdk_spec, not $jdk_spec — rebuild on JDK $jdk (set JAVA${jdk}_HOME)" ;;
+  esac
+else
+  no "MANIFEST has no Build-Jdk or Build-Jdk-Spec — cannot prove the jar was built on JDK $jdk"
+fi
+
 # --- optional exact version --------------------------------------------------
 if [ -n "$EXPECTED_VERSION" ]; then
   if [ "${conn_ver:-}" = "$EXPECTED_VERSION" ]; then yes "version == $EXPECTED_VERSION"

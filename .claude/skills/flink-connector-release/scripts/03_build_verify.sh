@@ -28,12 +28,12 @@ EXPECTED_COMMIT="$(git rev-parse HEAD)"
 verify_head_is_tag "$REPO_ROOT" "$SRFC"
 # The build must come from the clean tagged tree: git-commit-id stamps HEAD, so a dirty worktree
 # would ship uncommitted bytes while the fingerprints still read the tag commit (undetectable later).
-[ -z "$(git status --porcelain)" ] \
-  || die "working tree not clean (uncommitted or untracked files) — 03 must verify the clean tagged build; commit/stash/clean first"
+require_clean_tree "$REPO_ROOT" "03 must verify the clean tagged build"
 info "Building & verifying ${SRFC} at commit $EXPECTED_COMMIT"
 
 mapfile -t VERSIONS < <(resolve_versions "$REPO_ROOT" "$@")
 [ "${#VERSIONS[@]}" -gt 0 ] || die "no Flink versions resolved — is common.sh updated to support 'supported-minor-versions'?"
+require_release_jdks 03 "$REPO_ROOT" "${VERSIONS[@]}"   # (see lib.sh)
 declare -a RESULT
 overall=0
 
@@ -43,11 +43,13 @@ pin_local_snapshots
 
 for m in "${VERSIONS[@]}"; do
   info "──────── build flink $m (via build.sh) ────────"
-  if ! bash build.sh "$m"; then
-    fail "build.sh failed for flink $m"; RESULT+=("$m FAIL(build)"); overall=1; continue
+  jdk_home="$(release_java_home "$REPO_ROOT" "$m")"
+  # Retry the build (not the jar check below) once: a flaky dependency download is the usual cause.
+  if ! retry_once "build.sh for flink $m" env JAVA_HOME="$jdk_home" bash build.sh "$m"; then
+    fail "build.sh failed twice for flink $m"; RESULT+=("$m FAIL(build)"); overall=1; continue
   fi
 
-  jar="target/flink-connector-starrocks-${SRFC}_flink-${m}.jar"
+  jar="$(connector_jar "$REPO_ROOT" "$m" "$SRFC")"
   if [ ! -f "$jar" ]; then fail "expected jar not found: $jar"; RESULT+=("$m FAIL(no-jar)"); overall=1; continue; fi
 
   if ! "$SCRIPT_DIR/verify_jar.sh" "$jar" "$EXPECTED_COMMIT" "${SRFC}_flink-${m}"; then
