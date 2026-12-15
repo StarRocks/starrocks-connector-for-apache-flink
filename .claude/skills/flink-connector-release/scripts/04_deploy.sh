@@ -12,9 +12,6 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/lib.sh"
 REPO_ROOT="$(resolve_repo)"
 cd "$REPO_ROOT"
-# deploy.sh rebuilds before publishing, so a lost JAVA_HOME here would publish a jar built on the wrong
-# JDK that only 05 notices, after it is immutable on Central. Check before anything else. (see lib.sh)
-require_jdk8 04
 
 pom_is_snapshot "$REPO_ROOT" && die "pom is still a -SNAPSHOT — you are not on the release tag"
 SRFC="$(pom_srfc_version "$REPO_ROOT")"
@@ -68,6 +65,15 @@ pass "all requested versions ($(IFS=,; echo "${VERSIONS[*]}")) were verified by 
 verify_installed_sdk "$REPO_ROOT" "$EXPECTED_COMMIT"
 pass "the locally-installed SDK still matches the tag"
 
+# Gate 1d: every version must have its release JDK before anything is published, so a missing JDK
+# cannot stop the run halfway through.
+# deploy.sh rebuilds before publishing, so a lost JAVA8_HOME / JAVA11_HOME here would publish a jar built
+# on the wrong JDK that only 05 notices, after it is immutable on Central. (see lib.sh)
+require_release_jdks 04 "$REPO_ROOT" "${VERSIONS[@]}"
+declare -A JDK_HOME
+for m in "${VERSIONS[@]}"; do JDK_HOME[$m]="$(release_java_home "$REPO_ROOT" "$m")"; done
+pass "release JDKs found for all requested versions"
+
 # Gate 2: explicit human confirmation, because this cannot be undone.
 echo
 warn "About to PUBLISH to Maven Central (cannot be undone):"
@@ -85,7 +91,7 @@ pin_local_snapshots
 declare -a RESULT; overall=0
 for m in "${VERSIONS[@]}"; do
   info "──────── deploy flink $m (via deploy.sh) ────────"
-  if bash deploy.sh "$m"; then
+  if JAVA_HOME="${JDK_HOME[$m]}" bash deploy.sh "$m"; then
     pass "published flink $m"; RESULT+=("$m PUBLISHED")
   else
     fail "deploy.sh FAILED for flink $m"; RESULT+=("$m FAILED"); overall=1
