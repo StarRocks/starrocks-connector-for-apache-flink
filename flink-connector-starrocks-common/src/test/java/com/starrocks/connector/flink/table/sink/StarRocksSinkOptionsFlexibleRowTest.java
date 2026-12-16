@@ -493,6 +493,81 @@ public class StarRocksSinkOptionsFlexibleRowTest {
     }
 
     @Test
+    public void testMappingsCannotComputeAPrimaryKeyColumn() {
+        mockColumns(Arrays.asList(column("id", "PRI", "bigint", 1), column("delta", "", "bigint", 2)));
+        ResolvedSchema schema = schema(Collections.singletonList("id"),
+                Column.physical("id", DataTypes.BIGINT().notNull()), Column.physical("delta", DataTypes.BIGINT()));
+
+        // A delete row carries only id, so the server could not compute the key that the upsert wrote.
+        try {
+            validate(flexible().withProperty("sink.properties.columns", "id,delta,`ID`=id+delta").build(), schema);
+            fail("expected IllegalArgumentException");
+        } catch (IllegalArgumentException expected) {
+            assertTrue(expected.getMessage(), expected.getMessage().contains("primary key column 'ID' of db.t"));
+            assertTrue(expected.getMessage(), expected.getMessage().contains("'sink.properties.columns'"));
+            assertTrue(expected.getMessage(), expected.getMessage().contains("Flink query"));
+        }
+
+        // A mapping of a non key column is accepted.
+        validate(flexible().withProperty("sink.properties.columns", "id,delta,delta=delta*2").build(), schema);
+    }
+
+    @Test
+    public void testMappingChecksReadTheColumnsRegisteredForTheTable() {
+        mockColumns(Arrays.asList(column("id", "PRI", "bigint", 1), column("uv", "", "hll", 2)));
+        ResolvedSchema schema = schema(Collections.singletonList("id"),
+                Column.physical("id", DataTypes.BIGINT().notNull()), Column.physical("uv", DataTypes.STRING()));
+
+        // The override's header replaces the sink's, so the load would send uv without its mapping.
+        StarRocksSinkOptions dropsTheMapping = flexible()
+                .withProperty("sink.properties.columns", "uv=hll_hash(uv)").build();
+        dropsTheMapping.addTableProperties(jsonOverride().database("db").table("t").columns("id,uv").build());
+        try {
+            validate(dropsTheMapping, schema);
+            fail("expected IllegalArgumentException");
+        } catch (IllegalArgumentException expected) {
+            assertTrue(expected.getMessage(), expected.getMessage().contains("'uv'"));
+            assertTrue(expected.getMessage(), expected.getMessage().contains("registered for db.t"));
+        }
+
+        // A mapping that only the override carries is sent, so the table is accepted.
+        StarRocksSinkOptions mapsInTheOverride = flexible().build();
+        mapsInTheOverride.addTableProperties(jsonOverride().database("db").table("t")
+                .addProperty("columns", "uv=hll_hash(uv)").build());
+        validate(mapsInTheOverride, schema);
+
+        // The last override of the table is the one the load uses.
+        StarRocksSinkOptions replacedOverride = flexible().build();
+        replacedOverride.addTableProperties(jsonOverride().database("db").table("t").columns("id,uv").build());
+        replacedOverride.addTableProperties(jsonOverride().database("db").table("t")
+                .columns("uv=hll_hash(uv)").build());
+        validate(replacedOverride, schema);
+
+        // An override of another table leaves this table's header to the sink.
+        StarRocksSinkOptions otherTable = flexible().build();
+        otherTable.addTableProperties(jsonOverride().database("db").table("other")
+                .columns("uv=hll_hash(uv)").build());
+        try {
+            validate(otherTable, schema);
+            fail("expected IllegalArgumentException");
+        } catch (IllegalArgumentException expected) {
+            assertTrue(expected.getMessage(), expected.getMessage().contains("'sink.properties.columns'"));
+        }
+
+        // A key mapping in the override is refused like one in the sink's header.
+        StarRocksSinkOptions keyInTheOverride = flexible().build();
+        keyInTheOverride.addTableProperties(jsonOverride().database("db").table("t")
+                .columns("uv=hll_hash(uv),id=id+1").build());
+        try {
+            validate(keyInTheOverride, schema);
+            fail("expected IllegalArgumentException");
+        } catch (IllegalArgumentException expected) {
+            assertTrue(expected.getMessage(), expected.getMessage().contains("primary key column 'id'"));
+            assertTrue(expected.getMessage(), expected.getMessage().contains("registered for db.t"));
+        }
+    }
+
+    @Test
     public void testColumnTypesThatCannotCarryThePlaceholderAreRefused() {
         mockColumns(Arrays.asList(column("id", "PRI", "bigint", 1), column("tags", "", "string", 2),
                 column("m", "", "string", 3), column("r", "", "string", 4)));

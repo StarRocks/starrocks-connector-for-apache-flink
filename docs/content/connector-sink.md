@@ -687,6 +687,9 @@ work with this mode:
 - A Flink column maps to an HLL, BITMAP or PERCENTILE column. A JSON key cannot write these types, and the server rejects
   every row that carries one. Leave the column out of the Flink table so that it keeps its value, or compute it with a
   mapping in `sink.properties.columns`, such as `uv=hll_hash(user_id)`.
+- A mapping in `sink.properties.columns` computes a primary key column. The connector writes a delete as its primary
+  key and `__op` only, so the mapping would not get the other fields it may read, and the delete would miss the row or
+  fail the load. Compute the key in the Flink query instead.
 
 For Flink SQL and for a DataStream job with a `StarRocksSinkRowBuilder`, the connector writes a null as an explicit
 `null`, and a delete as its primary key and `__op` only. For a DataStream job that writes JSON strings or uses its own

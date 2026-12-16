@@ -193,8 +193,20 @@ public class StarRocksSinkTable {
             columnTypes.put(name.toLowerCase(), column.get("DATA_TYPE").toString().toLowerCase());
         }
         // A mapping in the columns header can compute a column that a JSON key cannot write.
-        Set<String> mappedColumns = StarRocksSinkOptions.columnsMappingTargets(
-                sinkOptions.getSinkStreamLoadProperties().get(StarRocksSinkOptions.COLUMNS_KEY));
+        Set<String> mappedColumns =
+                StarRocksSinkOptions.columnsMappingTargets(sinkOptions.getColumnsHeaderOfSinkTable());
+        // A delete row carries only the primary key, so a mapping that computes a key column may lack the other
+        // fields it reads. The server would then compute another key, and the delete would miss the row or fail.
+        for (String mapped : mappedColumns) {
+            if (primaryKeys.contains(mapped.toLowerCase())) {
+                throw new IllegalArgumentException("Flexible partial update cannot compute the primary key column '"
+                        + mapped + "' of " + database + "." + table + " with a mapping in "
+                        + sinkOptions.describeColumnsHeaderOfSinkTable() + ". The connector writes a delete as its "
+                        + "primary key columns only, so the mapping would not get the other fields it may read, "
+                        + "and the delete would miss the row or fail the load. Compute the key in the Flink query "
+                        + "instead.");
+            }
+        }
         for (String field : flinkSchema.getColumnNames()) {
             String columnName = columnNames.get(field.toLowerCase());
             if (columnName != null && !columnName.equals(field)) {
@@ -209,9 +221,9 @@ public class StarRocksSinkTable {
                 throw new IllegalArgumentException("Flexible partial update cannot write the "
                         + columnTypes.get(field.toLowerCase()) + " column '" + field + "' of " + database + "." + table
                         + " from a JSON key, and the server rejects every row that carries it. Remove it from the "
-                        + "Flink table, and it keeps its current value, or compute it with a mapping in '"
-                        + StarRocksSinkOptions.SINK_PROPERTIES_PREFIX + StarRocksSinkOptions.COLUMNS_KEY
-                        + "', such as " + field + "=" + MAPPING_FUNCTIONS.get(columnTypes.get(field.toLowerCase()))
+                        + "Flink table, and it keeps its current value, or compute it with a mapping in "
+                        + sinkOptions.describeColumnsHeaderOfSinkTable()
+                        + ", such as " + field + "=" + MAPPING_FUNCTIONS.get(columnTypes.get(field.toLowerCase()))
                         + "(<source field>).");
             }
         }

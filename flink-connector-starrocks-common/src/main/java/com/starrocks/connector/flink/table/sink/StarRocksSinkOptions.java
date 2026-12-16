@@ -683,6 +683,36 @@ public class StarRocksSinkOptions implements Serializable {
         }
     }
 
+    /**
+     * The columns header that a load into this sink's own table sends. The sdk uses the last override
+     * registered for the table in place of the sink's table properties, and its headers over the sink's,
+     * so a check that read only 'sink.properties.columns' would judge a header the load does not send.
+     */
+    @Nullable
+    public String getColumnsHeaderOfSinkTable() {
+        String registered = registeredColumnsHeaderOfSinkTable();
+        return registered != null ? registered : getSinkStreamLoadProperties().get(COLUMNS_KEY);
+    }
+
+    /** Names where {@link #getColumnsHeaderOfSinkTable()} is set, for error messages. */
+    public String describeColumnsHeaderOfSinkTable() {
+        if (registeredColumnsHeaderOfSinkTable() != null) {
+            return "the '" + COLUMNS_KEY + "' property registered for " + getDatabaseName() + "." + getTableName();
+        }
+        return "'" + SINK_PROPERTIES_PREFIX + COLUMNS_KEY + "'";
+    }
+
+    @Nullable
+    private String registeredColumnsHeaderOfSinkTable() {
+        StreamLoadTableProperties registered = null;
+        for (StreamLoadTableProperties tableProperties : tablePropertiesList) {
+            if (isSameTable(tableProperties)) {
+                registered = tableProperties;
+            }
+        }
+        return registered == null ? null : headerValue(registered, COLUMNS_KEY);
+    }
+
     public boolean isMultiTableTransactionEnabled() {
         return tableOptions.get(SINK_MULTI_TABLE_TXN_ENABLED);
     }
