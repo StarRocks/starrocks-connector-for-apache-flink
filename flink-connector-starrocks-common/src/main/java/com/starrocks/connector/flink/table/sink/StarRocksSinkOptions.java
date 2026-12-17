@@ -27,6 +27,7 @@ import org.apache.flink.util.Preconditions;
 import com.starrocks.connector.flink.manager.StarRocksSinkTable;
 import com.starrocks.connector.flink.row.sink.StarRocksDelimiterParser;
 import com.starrocks.data.load.stream.StreamLoadDataFormat;
+import com.starrocks.data.load.stream.StreamLoadUtils;
 import com.starrocks.data.load.stream.mergecommit.LoadParameters;
 import com.starrocks.data.load.stream.properties.StreamLoadProperties;
 import com.starrocks.data.load.stream.properties.StreamLoadTableProperties;
@@ -611,6 +612,19 @@ public class StarRocksSinkOptions implements Serializable {
     }
 
     /**
+     * Refuses flexible partial update on the V1 sink, whose rows always carry every column, so a placeholder
+     * would be stored as the column value. The validation refuses 'sink.version=V1'; this also covers a V1
+     * sink created directly, or picked by AUTO for exactly-once on a StarRocks without transaction stream load.
+     */
+    public void checkNotOnV1Sink() {
+        if (isFlexiblePartialUpdate()) {
+            throw flexibleRowError("is not supported by the V1 sink, whose rows always carry every column. Set '"
+                    + SINK_VERSION.key() + "' to V2, and create a DataStream sink with StarRocksSink rather than as "
+                    + "a StarRocksDynamicSinkFunction.");
+        }
+    }
+
+    /**
      * Refuses mini-batch together with the unavailable value. Mini-batch makes ChangelogNormalize keep only
      * the last change of a key in each batch, so a TOAST value that an earlier change wrote is lost when the
      * last change holds the unavailable value.
@@ -630,7 +644,8 @@ public class StarRocksSinkOptions implements Serializable {
     /**
      * The columns that a Stream Load columns header computes with a mapping, such as h for
      * {@code h=hll_hash(k)}, compared case insensitively like the server compares column names. A comma
-     * or '=' inside parentheses or quotes belongs to the expression.
+     * or '=' inside parentheses or quotes belongs to the expression. A header with an SQL comment is
+     * refused: the server skips the comment, which can hide a comma or a mapping from this parser.
      */
     public static Set<String> columnsMappingTargets(@Nullable String columnsHeader) {
         Set<String> targets = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
@@ -651,6 +666,11 @@ public class StarRocksSinkOptions implements Serializable {
                     quote = 0;
                 }
                 continue;
+            }
+            if (columnsHeader.startsWith("--", i) || columnsHeader.startsWith("/*", i)) {
+                throw new IllegalArgumentException("The columns header '" + columnsHeader + "' has an SQL comment. "
+                        + "Flexible partial update reads the header to refuse the mappings it cannot run, and does "
+                        + "not skip comments as the server does. Remove the comment.");
             }
             if (c == '\'' || c == '"' || c == '`') {
                 quote = c;
@@ -684,9 +704,10 @@ public class StarRocksSinkOptions implements Serializable {
     }
 
     /**
-     * The columns header that a load into this sink's own table sends. The sdk uses the last override
-     * registered for the table in place of the sink's table properties, and its headers over the sink's,
-     * so a check that read only 'sink.properties.columns' would judge a header the load does not send.
+     * The columns header that a load into this sink's own table sends. The sdk looks up an override by the
+     * table's unique key, uses the last one registered under it in place of the sink's table properties,
+     * and sends its headers over the sink's, so a check that read only 'sink.properties.columns' would
+     * judge a header the load does not send.
      */
     @Nullable
     public String getColumnsHeaderOfSinkTable() {
@@ -704,13 +725,19 @@ public class StarRocksSinkOptions implements Serializable {
 
     @Nullable
     private String registeredColumnsHeaderOfSinkTable() {
+        if (getDatabaseName() == null || getTableName() == null) {
+            return null;
+        }
+        // An override registered under another unique key is never used for this table. The sdk sends the
+        // per table map of an override as headers, and never its common map.
+        String uniqueKey = StreamLoadUtils.getTableUniqueKey(getDatabaseName(), getTableName());
         StreamLoadTableProperties registered = null;
         for (StreamLoadTableProperties tableProperties : tablePropertiesList) {
-            if (isSameTable(tableProperties)) {
+            if (uniqueKey.equals(tableProperties.getUniqueKey())) {
                 registered = tableProperties;
             }
         }
-        return registered == null ? null : headerValue(registered, COLUMNS_KEY);
+        return registered == null ? null : lookupIgnoreCase(registered.getProperties(), COLUMNS_KEY);
     }
 
     public boolean isMultiTableTransactionEnabled() {
@@ -1162,6 +1189,9 @@ public class StarRocksSinkOptions implements Serializable {
     public StreamLoadProperties getProperties(@Nullable StarRocksSinkTable table) {
         StarRocksSinkTable sinkTable = table;
         if (sinkTable == null) {
+            // Without a sink table nothing builds the rows from a schema, so nothing removes the placeholder.
+            // This covers a sink created directly, not only through SinkFunctionFactory.
+            checkUnavailableValueNeedsRowBuilder();
             sinkTable = StarRocksSinkTable.builder()
                     .sinkOptions(this)
                     .build();

@@ -148,6 +148,25 @@ public class StarRocksFlexibleSinkFunctionTest {
         } catch (ValidationException expected) {
             assertTrue(expected.getMessage(), expected.getMessage().contains(UNAVAILABLE_OPTION));
         }
+        // A sink function created directly writes the rows it is given as well.
+        try {
+            new StarRocksDynamicSinkFunctionV2<String>(options);
+            fail("expected ValidationException");
+        } catch (ValidationException expected) {
+            assertTrue(expected.getMessage(), expected.getMessage().contains(UNAVAILABLE_OPTION));
+        }
+    }
+
+    @Test
+    public void testV1SinkRefusesFlexibleMode() {
+        // The options refuse sink.version=V1, but a V1 sink created directly does not read that option. Its rows
+        // carry every column, so a placeholder would be stored.
+        try {
+            new StarRocksDynamicSinkFunction<String>(flexible().withProperty(UNAVAILABLE_OPTION, UNAVAILABLE).build());
+            fail("expected ValidationException");
+        } catch (ValidationException expected) {
+            assertTrue(expected.getMessage(), expected.getMessage().contains("V1 sink"));
+        }
     }
 
     @Test

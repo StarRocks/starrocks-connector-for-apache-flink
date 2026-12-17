@@ -24,6 +24,7 @@ import com.google.common.collect.Ordering;
 import com.starrocks.connector.flink.connection.StarRocksJdbcConnectionOptions;
 import com.starrocks.connector.flink.connection.StarRocksJdbcConnectionProvider;
 import com.starrocks.connector.flink.row.sink.FlexibleRowProjection;
+import com.starrocks.connector.flink.row.sink.StarRocksSinkOP;
 import com.starrocks.connector.flink.table.StarRocksDataType;
 import com.starrocks.connector.flink.table.sink.StarRocksSinkOptions;
 import org.apache.flink.table.catalog.Column;
@@ -33,6 +34,7 @@ import org.apache.flink.table.types.logical.LogicalTypeRoot;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -183,6 +185,16 @@ public class StarRocksSinkTable {
             throw new IllegalArgumentException("Flexible partial update only supports primary key tables, but "
                     + database + "." + table + " is not one.");
         }
+        // The connector finds the key columns of a row by the names in the Flink primary key, spelled as the
+        // Flink columns are. Flink SQL checks that, but a schema built in a DataStream job may name a key column
+        // twice or in another case, and the connector would then leave a key column out of a delete row.
+        List<String> keys = flinkSchema.getPrimaryKey().map(UniqueConstraint::getColumns)
+                .orElse(Collections.emptyList());
+        if (new HashSet<>(keys).size() != keys.size() || !flinkSchema.getColumnNames().containsAll(keys)) {
+            throw new IllegalArgumentException("Flexible partial update needs the Flink primary key to name each key "
+                    + "column once, spelled as the Flink column is, but the primary key is " + keys
+                    + " and the Flink columns are " + flinkSchema.getColumnNames() + ".");
+        }
         // The server matches the keys of a JSON row to column names case sensitively, and treats a key
         // it does not recognize as absent. A differently cased Flink column would silently not be updated.
         Map<String, String> columnNames = new HashMap<>();
@@ -206,6 +218,14 @@ public class StarRocksSinkTable {
                         + "and the delete would miss the row or fail the load. Compute the key in the Flink query "
                         + "instead.");
             }
+        }
+        // The server computes a mapping of __op with NULL for the fields a row leaves out, so the operation of a
+        // delete, which carries only the primary key, or of an update that leaves a TOAST column out could flip.
+        if (mappedColumns.contains(StarRocksSinkOP.COLUMN_KEY)) {
+            throw new IllegalArgumentException("Flexible partial update cannot compute '" + StarRocksSinkOP.COLUMN_KEY
+                    + "' with a mapping in " + sinkOptions.describeColumnsHeaderOfSinkTable() + ". The server "
+                    + "computes the mapping with NULL for every field a row leaves out, and a delete row carries only "
+                    + "its primary key, so a delete could turn into an upsert. Remove the mapping.");
         }
         for (String field : flinkSchema.getColumnNames()) {
             String columnName = columnNames.get(field.toLowerCase());

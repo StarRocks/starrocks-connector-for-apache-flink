@@ -303,6 +303,13 @@ public class StarRocksSinkOptionsFlexibleRowTest {
             assertTrue(expected.getMessage(), expected.getMessage().contains(UNAVAILABLE_OPTION));
             assertTrue(expected.getMessage(), expected.getMessage().contains("stored as the column value"));
         }
+        // A sink created directly, not through SinkFunctionFactory, builds its load properties without a table.
+        try {
+            options.getProperties(null);
+            fail("expected ValidationException");
+        } catch (ValidationException expected) {
+            assertTrue(expected.getMessage(), expected.getMessage().contains(UNAVAILABLE_OPTION));
+        }
         // Without the placeholder a raw sink only needs the headers.
         flexible().build().checkUnavailableValueNeedsRowBuilder();
     }
@@ -396,6 +403,18 @@ public class StarRocksSinkOptionsFlexibleRowTest {
 
         assertTrue(StarRocksSinkOptions.columnsMappingTargets("`we``ird`=1, s='it\\'s'").contains("we`ird"));
         assertTrue(StarRocksSinkOptions.columnsMappingTargets("`we``ird`=1, s='it\\'s'").contains("s"));
+
+        // The server skips a comment, which could hide a key mapping, here id = id + delta. Quoted text is not one.
+        for (String header : new String[] {"id, delta -- note", "id /* x */ = id + delta"}) {
+            try {
+                StarRocksSinkOptions.columnsMappingTargets(header);
+                fail("expected IllegalArgumentException for " + header);
+            } catch (IllegalArgumentException expected) {
+                assertTrue(expected.getMessage(), expected.getMessage().contains("SQL comment"));
+            }
+        }
+        assertEquals(new HashSet<>(Arrays.asList("c", "a--b")),
+                StarRocksSinkOptions.columnsMappingTargets("c='--', `a--b`=\"/*\""));
     }
 
     static Map<String, Object> column(String name, String keyType, String type, long position) {
@@ -513,6 +532,43 @@ public class StarRocksSinkOptionsFlexibleRowTest {
     }
 
     @Test
+    public void testMappingsCannotComputeTheOperation() {
+        mockColumns(Arrays.asList(column("id", "PRI", "bigint", 1), column("deleted", "", "int", 2)));
+        ResolvedSchema schema = schema(Collections.singletonList("id"),
+                Column.physical("id", DataTypes.BIGINT().notNull()), Column.physical("deleted", DataTypes.INT()));
+
+        // A delete row carries only id, so the mapping would read NULL and write the delete as an upsert.
+        try {
+            validate(flexible().withProperty("sink.properties.columns",
+                    "id,deleted,`__OP`=if(deleted=1,1,0)").build(), schema);
+            fail("expected IllegalArgumentException");
+        } catch (IllegalArgumentException expected) {
+            assertTrue(expected.getMessage(), expected.getMessage().contains("'__op'"));
+            assertTrue(expected.getMessage(), expected.getMessage().contains("'sink.properties.columns'"));
+        }
+    }
+
+    @Test
+    public void testPrimaryKeyMustNameEachKeyColumnOnceAsSpelled() {
+        mockColumns(Arrays.asList(column("id", "PRI", "bigint", 1), column("k2", "PRI", "bigint", 2),
+                column("v", "", "int", 3)));
+        Column[] columns = {Column.physical("id", DataTypes.BIGINT().notNull()),
+            Column.physical("k2", DataTypes.BIGINT().notNull()), Column.physical("v", DataTypes.INT())};
+
+        // A schema built by hand is not checked by Flink, and both keys match the table's key names case
+        // insensitively, but a delete row would leave k2, or id, out.
+        for (List<String> primaryKey : Arrays.asList(Arrays.asList("ID", "k2"), Arrays.asList("id", "id"))) {
+            try {
+                validate(flexible().build(), schema(primaryKey, columns));
+                fail("expected IllegalArgumentException for " + primaryKey);
+            } catch (IllegalArgumentException expected) {
+                assertTrue(expected.getMessage(), expected.getMessage().contains("primary key is " + primaryKey));
+            }
+        }
+        validate(flexible().build(), schema(Arrays.asList("k2", "id"), columns));
+    }
+
+    @Test
     public void testMappingChecksReadTheColumnsRegisteredForTheTable() {
         mockColumns(Arrays.asList(column("id", "PRI", "bigint", 1), column("uv", "", "hll", 2)));
         ResolvedSchema schema = schema(Collections.singletonList("id"),
@@ -543,15 +599,25 @@ public class StarRocksSinkOptionsFlexibleRowTest {
                 .columns("uv=hll_hash(uv)").build());
         validate(replacedOverride, schema);
 
-        // An override of another table leaves this table's header to the sink.
-        StarRocksSinkOptions otherTable = flexible().build();
-        otherTable.addTableProperties(jsonOverride().database("db").table("other")
-                .columns("uv=hll_hash(uv)").build());
-        try {
-            validate(otherTable, schema);
-            fail("expected IllegalArgumentException");
-        } catch (IllegalArgumentException expected) {
-            assertTrue(expected.getMessage(), expected.getMessage().contains("'sink.properties.columns'"));
+        // These overrides leave this table's header to the sink: one of another table, one registered under
+        // another unique key, which the sdk never looks up, and one whose columns are only in its common map,
+        // which the sdk does not send.
+        Map<String, String> commonColumns = new HashMap<>();
+        commonColumns.put("columns", "uv=hll_hash(uv)");
+        StreamLoadTableProperties[] unusedOverrides = {
+            jsonOverride().database("db").table("other").columns("uv=hll_hash(uv)").build(),
+            jsonOverride().uniqueKey("custom").database("db").table("t").columns("uv=hll_hash(uv)").build(),
+            jsonOverride().database("db").table("t").addCommonProperties(commonColumns).build()
+        };
+        for (StreamLoadTableProperties override : unusedOverrides) {
+            StarRocksSinkOptions options = flexible().build();
+            options.addTableProperties(override);
+            try {
+                validate(options, schema);
+                fail("expected IllegalArgumentException for " + override.getUniqueKey());
+            } catch (IllegalArgumentException expected) {
+                assertTrue(expected.getMessage(), expected.getMessage().contains("'sink.properties.columns'"));
+            }
         }
 
         // A key mapping in the override is refused like one in the sink's header.

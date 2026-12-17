@@ -690,11 +690,18 @@ work with this mode:
 - A mapping in `sink.properties.columns` computes a primary key column. The connector writes a delete as its primary
   key and `__op` only, so the mapping would not get the other fields it may read, and the delete would miss the row or
   fail the load. Compute the key in the Flink query instead.
+- A mapping in `sink.properties.columns` computes `__op`. The server computes it with NULL for every field a row leaves
+  out, so a delete, which carries only its primary key, could turn into an upsert.
+- `sink.properties.columns` has an SQL comment, `--` or `/* */`. The server skips it, so the connector could not tell
+  which columns the header computes.
+- The Flink primary key names a column twice, or in another case than the Flink column, which a schema built in a
+  DataStream job can allow. The connector would leave that key column out of a delete.
 
 For Flink SQL and for a DataStream job with a `StarRocksSinkRowBuilder`, the connector writes a null as an explicit
 `null`, and a delete as its primary key and `__op` only. For a DataStream job that writes JSON strings or uses its own
-`RecordSerializationSchema`, you decide which keys each row has, and the connector only sets the headers and runs these
-checks. Such a sink refuses `sink.flexible-partial-update.unavailable-value`, because it writes the rows unchanged.
+`RecordSerializationSchema`, you decide which keys each row has, and the connector only sets the headers and checks
+the sink options: without a Flink schema it does not check the table, the column names or the mappings. Such a sink
+refuses `sink.flexible-partial-update.unavailable-value`, because it writes the rows unchanged.
 
 ##### PostgreSQL TOAST columns
 
