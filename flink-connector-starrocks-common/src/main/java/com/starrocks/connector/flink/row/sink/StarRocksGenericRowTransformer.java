@@ -56,6 +56,11 @@ public class StarRocksGenericRowTransformer<T> implements StarRocksIRowTransform
     }
 
     @Override
+    public boolean hasFlexibleRowProjection() {
+        return flexibleRow != null;
+    }
+
+    @Override
     public void setMetricGroup(MetricGroup metricGroup) {
         if (flexibleRow != null) {
             flexibleRow.open(metricGroup);

@@ -696,7 +696,8 @@ public class StarRocksSinkOptions implements Serializable {
         }
         String name = header.substring(itemStart, assign).trim();
         if (name.length() >= 2 && name.startsWith("`") && name.endsWith("`")) {
-            name = name.substring(1, name.length() - 1).replace("``", "`");
+            // The server's parser drops every backtick of a quoted name, a doubled one included.
+            name = name.replace("`", "");
         }
         if (!name.isEmpty()) {
             targets.add(name);
@@ -737,7 +738,16 @@ public class StarRocksSinkOptions implements Serializable {
                 registered = tableProperties;
             }
         }
-        return registered == null ? null : lookupIgnoreCase(registered.getProperties(), COLUMNS_KEY);
+        if (registered == null) {
+            return null;
+        }
+        if (!getDatabaseName().equals(registered.getDatabase()) || !getTableName().equals(registered.getTable())) {
+            // An override of another table registered under this key is rebound to this table the way
+            // StreamLoadProperties#getTableProperties rebinds it, and the load sends the headers of that copy.
+            registered = StreamLoadTableProperties.builder().copyFrom(registered)
+                    .database(getDatabaseName()).table(getTableName()).build();
+        }
+        return lookupIgnoreCase(registered.getProperties(), COLUMNS_KEY);
     }
 
     public boolean isMultiTableTransactionEnabled() {
@@ -1141,15 +1151,28 @@ public class StarRocksSinkOptions implements Serializable {
      */
     private void checkTableOverrideForFlexibleRow(StreamLoadTableProperties tableProperties) {
         String table = tableProperties.getDatabase() + "." + tableProperties.getTable();
-        String mode = headerValue(tableProperties, PARTIAL_UPDATE_MODE_KEY);
         if (!isFlexiblePartialUpdate()) {
-            if (mode != null && FLEXIBLE_ROW_MODE.equalsIgnoreCase(mode.trim())) {
-                throw new ValidationException("The properties registered for " + table + " set '"
-                        + PARTIAL_UPDATE_MODE_KEY + "=" + mode + "'. Enable it with '" + FLEXIBLE_ROW_OPTION
-                        + "' on the sink instead, so that the options it depends on are checked.");
+            // Every spelling counts: the load sends only one of them, and any could be this one.
+            for (String mode : headerValues(tableProperties, PARTIAL_UPDATE_MODE_KEY)) {
+                if (FLEXIBLE_ROW_MODE.equalsIgnoreCase(mode.trim())) {
+                    throw new ValidationException("The properties registered for " + table + " set '"
+                            + PARTIAL_UPDATE_MODE_KEY + "=" + mode + "'. Enable it with '" + FLEXIBLE_ROW_OPTION
+                            + "' on the sink instead, so that the options it depends on are checked.");
+                }
             }
             return;
         }
+        // The load sends one value for each header whatever its case, and which one depends on the order of a
+        // hash map, so the checks below could judge a value the load does not send.
+        Set<String> headers = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+        for (String header : tableProperties.getProperties().keySet()) {
+            if (!headers.add(header)) {
+                throw new ValidationException("The properties registered for " + table + " set the header '"
+                        + header + "' more than once in different cases, and a load would send only one of them, so "
+                        + "flexible partial update cannot check it. Set it once.");
+            }
+        }
+        String mode = headerValue(tableProperties, PARTIAL_UPDATE_MODE_KEY);
         for (String header : HEADERS_REFUSED_BY_FLEXIBLE_ROW.keySet()) {
             if (headerValue(tableProperties, header) != null) {
                 throw flexibleRowError("cannot be combined with '" + header + "', but the properties registered for "
@@ -1172,6 +1195,23 @@ public class StarRocksSinkOptions implements Serializable {
             throw flexibleRowError("needs the json format, but the properties registered for " + table
                     + " set another one.");
         }
+    }
+
+    /** Every value an override gives a header, in any case, from its per table map and its common map. */
+    private static List<String> headerValues(StreamLoadTableProperties tableProperties, String header) {
+        List<String> values = new ArrayList<>();
+        for (Map<String, String> properties
+                : Arrays.asList(tableProperties.getProperties(), tableProperties.getCommonProperties())) {
+            if (properties == null) {
+                continue;
+            }
+            for (Map.Entry<String, String> property : properties.entrySet()) {
+                if (header.equalsIgnoreCase(property.getKey()) && property.getValue() != null) {
+                    values.add(property.getValue());
+                }
+            }
+        }
+        return values;
     }
 
     private static String lookupIgnoreCase(Map<String, String> properties, String header) {

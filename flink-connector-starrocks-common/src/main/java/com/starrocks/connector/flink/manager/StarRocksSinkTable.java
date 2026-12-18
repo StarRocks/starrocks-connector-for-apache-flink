@@ -38,6 +38,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -197,12 +198,13 @@ public class StarRocksSinkTable {
         }
         // The server matches the keys of a JSON row to column names case sensitively, and treats a key
         // it does not recognize as absent. A differently cased Flink column would silently not be updated.
+        // Locale.ROOT keeps these lookups from depending on the JVM's locale: a Turkish one lower-cases I to ı.
         Map<String, String> columnNames = new HashMap<>();
         Map<String, String> columnTypes = new HashMap<>();
         for (Map<String, Object> column : columns) {
             String name = column.get("COLUMN_NAME").toString();
-            columnNames.put(name.toLowerCase(), name);
-            columnTypes.put(name.toLowerCase(), column.get("DATA_TYPE").toString().toLowerCase());
+            columnNames.put(name.toLowerCase(Locale.ROOT), name);
+            columnTypes.put(name.toLowerCase(Locale.ROOT), column.get("DATA_TYPE").toString().toLowerCase(Locale.ROOT));
         }
         // A mapping in the columns header can compute a column that a JSON key cannot write.
         Set<String> mappedColumns =
@@ -210,7 +212,8 @@ public class StarRocksSinkTable {
         // A delete row carries only the primary key, so a mapping that computes a key column may lack the other
         // fields it reads. The server would then compute another key, and the delete would miss the row or fail.
         for (String mapped : mappedColumns) {
-            if (primaryKeys.contains(mapped.toLowerCase())) {
+            // primaryKeys were lower-cased in the default locale; equalsIgnoreCase matches them in any locale.
+            if (primaryKeys.stream().anyMatch(mapped::equalsIgnoreCase)) {
                 throw new IllegalArgumentException("Flexible partial update cannot compute the primary key column '"
                         + mapped + "' of " + database + "." + table + " with a mapping in "
                         + sinkOptions.describeColumnsHeaderOfSinkTable() + ". The connector writes a delete as its "
@@ -228,7 +231,7 @@ public class StarRocksSinkTable {
                     + "its primary key, so a delete could turn into an upsert. Remove the mapping.");
         }
         for (String field : flinkSchema.getColumnNames()) {
-            String columnName = columnNames.get(field.toLowerCase());
+            String columnName = columnNames.get(field.toLowerCase(Locale.ROOT));
             if (columnName != null && !columnName.equals(field)) {
                 throw new IllegalArgumentException("Flexible partial update matches column names case sensitively, "
                         + "but the Flink column '" + field + "' is '" + columnName + "' in " + database + "." + table
@@ -236,15 +239,14 @@ public class StarRocksSinkTable {
             }
             // These types only take a value through a function in a columns mapping. Unless a mapping computes
             // the column, the server rejects every row that carries its key.
-            if (TYPES_FLEXIBLE_ROW_CANNOT_WRITE.contains(columnTypes.get(field.toLowerCase()))
-                    && !mappedColumns.contains(field)) {
+            String columnType = columnTypes.get(field.toLowerCase(Locale.ROOT));
+            if (TYPES_FLEXIBLE_ROW_CANNOT_WRITE.contains(columnType) && !mappedColumns.contains(field)) {
                 throw new IllegalArgumentException("Flexible partial update cannot write the "
-                        + columnTypes.get(field.toLowerCase()) + " column '" + field + "' of " + database + "." + table
+                        + columnType + " column '" + field + "' of " + database + "." + table
                         + " from a JSON key, and the server rejects every row that carries it. Remove it from the "
                         + "Flink table, and it keeps its current value, or compute it with a mapping in "
                         + sinkOptions.describeColumnsHeaderOfSinkTable()
-                        + ", such as " + field + "=" + MAPPING_FUNCTIONS.get(columnTypes.get(field.toLowerCase()))
-                        + "(<source field>).");
+                        + ", such as " + field + "=" + MAPPING_FUNCTIONS.get(columnType) + "(<source field>).");
             }
         }
         if (sinkOptions.getFlexiblePartialUpdateUnavailableValue() != null) {

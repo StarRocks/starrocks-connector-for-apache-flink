@@ -55,6 +55,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
@@ -355,6 +356,18 @@ public class StarRocksSinkOptionsFlexibleRowTest {
     }
 
     @Test
+    public void testHeaderSetTwiceInDifferentCasesIsRefused() {
+        mockVersion();
+        // A load sends only one of them, so the checks could judge the other.
+        assertOverrideRefused(flexible().build(),
+                jsonOverride().addProperty("columns", "id").addProperty("COLUMNS", "id,__op=1"), "more than once");
+        // Nor can a second spelling turn the mode on behind the sink's checks.
+        assertOverrideRefused(base().withProperty("sink.properties.format", "json").build(),
+                jsonOverride().addProperty("partial_update_mode", "row")
+                        .addProperty("PARTIAL_UPDATE_MODE", "flexible_row"), "flexible_row");
+    }
+
+    @Test
     public void testPlainOverrideIsAccepted() {
         mockVersion();
         StarRocksSinkOptions options = flexible().build();
@@ -401,8 +414,9 @@ public class StarRocksSinkOptionsFlexibleRowTest {
         }
         assertFalse(targets.contains("y"));
 
-        assertTrue(StarRocksSinkOptions.columnsMappingTargets("`we``ird`=1, s='it\\'s'").contains("we`ird"));
-        assertTrue(StarRocksSinkOptions.columnsMappingTargets("`we``ird`=1, s='it\\'s'").contains("s"));
+        // The server drops every backtick of a quoted name, so `__o``p` is __op there.
+        assertEquals(new HashSet<>(Arrays.asList("weird", "s", "__op")),
+                StarRocksSinkOptions.columnsMappingTargets("`we``ird`=1, s='it\\'s', `__o``p`=0"));
 
         // The server skips a comment, which could hide a key mapping, here id = id + delta. Quoted text is not one.
         for (String header : new String[] {"id, delta -- note", "id /* x */ = id + delta"}) {
@@ -537,14 +551,43 @@ public class StarRocksSinkOptionsFlexibleRowTest {
         ResolvedSchema schema = schema(Collections.singletonList("id"),
                 Column.physical("id", DataTypes.BIGINT().notNull()), Column.physical("deleted", DataTypes.INT()));
 
-        // A delete row carries only id, so the mapping would read NULL and write the delete as an upsert.
+        // A delete row carries only id, so the mapping would read NULL and write the delete as an upsert. The
+        // server reads `__o``p` as __op too.
+        for (String header : new String[] {"id,deleted,`__OP`=if(deleted=1,1,0)", "id,deleted,`__o``p`=0"}) {
+            try {
+                validate(flexible().withProperty("sink.properties.columns", header).build(), schema);
+                fail("expected IllegalArgumentException for " + header);
+            } catch (IllegalArgumentException expected) {
+                assertTrue(expected.getMessage(), expected.getMessage().contains("'__op'"));
+                assertTrue(expected.getMessage(), expected.getMessage().contains("'sink.properties.columns'"));
+            }
+        }
+    }
+
+    @Test
+    public void testChecksDoNotDependOnTheDefaultLocale() {
+        Locale defaultLocale = Locale.getDefault();
+        // A Turkish locale lower-cases I to a dotless i, so ID and TITLE would no longer match id and title.
+        Locale.setDefault(new Locale("tr", "TR"));
         try {
-            validate(flexible().withProperty("sink.properties.columns",
-                    "id,deleted,`__OP`=if(deleted=1,1,0)").build(), schema);
-            fail("expected IllegalArgumentException");
-        } catch (IllegalArgumentException expected) {
-            assertTrue(expected.getMessage(), expected.getMessage().contains("'__op'"));
-            assertTrue(expected.getMessage(), expected.getMessage().contains("'sink.properties.columns'"));
+            mockColumns(Arrays.asList(column("id", "PRI", "bigint", 1), column("TITLE", "", "varchar", 2)));
+            try {
+                validate(flexible().build(), schema(Collections.singletonList("id"),
+                        Column.physical("id", DataTypes.BIGINT().notNull()),
+                        Column.physical("title", DataTypes.STRING())));
+                fail("expected IllegalArgumentException");
+            } catch (IllegalArgumentException expected) {
+                assertTrue(expected.getMessage(), expected.getMessage().contains("'title' is 'TITLE'"));
+            }
+            try {
+                validate(flexible().withProperty("sink.properties.columns", "id,`ID`=id+1").build(),
+                        schema(Collections.singletonList("id"), Column.physical("id", DataTypes.BIGINT().notNull())));
+                fail("expected IllegalArgumentException");
+            } catch (IllegalArgumentException expected) {
+                assertTrue(expected.getMessage(), expected.getMessage().contains("primary key column 'ID'"));
+            }
+        } finally {
+            Locale.setDefault(defaultLocale);
         }
     }
 
@@ -600,14 +643,17 @@ public class StarRocksSinkOptionsFlexibleRowTest {
         validate(replacedOverride, schema);
 
         // These overrides leave this table's header to the sink: one of another table, one registered under
-        // another unique key, which the sdk never looks up, and one whose columns are only in its common map,
-        // which the sdk does not send.
+        // another unique key, which the sdk never looks up, one whose columns are only in its common map, which
+        // the sdk does not send, and one of another table registered under this table's key, whose per table
+        // headers the sdk drops when it rebinds the override to this table.
         Map<String, String> commonColumns = new HashMap<>();
         commonColumns.put("columns", "uv=hll_hash(uv)");
         StreamLoadTableProperties[] unusedOverrides = {
             jsonOverride().database("db").table("other").columns("uv=hll_hash(uv)").build(),
             jsonOverride().uniqueKey("custom").database("db").table("t").columns("uv=hll_hash(uv)").build(),
-            jsonOverride().database("db").table("t").addCommonProperties(commonColumns).build()
+            jsonOverride().database("db").table("t").addCommonProperties(commonColumns).build(),
+            jsonOverride().uniqueKey("db-t").database("db").table("other")
+                    .addProperty("columns", "uv=hll_hash(uv)").build()
         };
         for (StreamLoadTableProperties override : unusedOverrides) {
             StarRocksSinkOptions options = flexible().build();

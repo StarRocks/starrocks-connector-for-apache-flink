@@ -372,6 +372,18 @@ public class StarRocksDynamicSinkFunctionV2<T> extends StarRocksDynamicSinkFunct
                 legacyData.addAll(entry.values());
             }
             log.info("There are {} items from legacy state", legacyData.size());
+            long legacyRows = legacyData.stream().mapToLong(entity -> entity.getBuffer().size()).sum();
+            if (legacyRows > 0 && sinkOptions.isFlexiblePartialUpdate()) {
+                // These rows are replayed as they were serialized, and that serializer left out the null columns,
+                // which this mode would keep instead of writing NULL.
+                throw new IllegalStateException("The restored state holds " + legacyRows + " rows that a V1 sink "
+                        + "buffered without flexible partial update. They leave out their null columns, which "
+                        + "flexible partial update would keep instead of setting to NULL. Restore this state once "
+                        + "without '" + StarRocksSinkOptions.SINK_PROPERTIES_PREFIX
+                        + StarRocksSinkOptions.PARTIAL_UPDATE_MODE_KEY + "=" + StarRocksSinkOptions.FLEXIBLE_ROW_MODE
+                        + "', which writes these rows as before, and enable the mode from a savepoint that job takes "
+                        + "after it has processed records.");
+            }
         }
     }
 

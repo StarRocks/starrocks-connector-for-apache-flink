@@ -49,6 +49,11 @@ public interface StarRocksIRowTransformer<T> extends Serializable {
                 getClass().getName() + " does not support flexible partial update");
     }
 
+    /** Whether {@link #setFlexibleRowProjection} was given a projection that {@link #transform} applies. */
+    default boolean hasFlexibleRowProjection() {
+        return false;
+    }
+
     default void setMetricGroup(MetricGroup metricGroup) {}
 
     Object[] transform(T record, boolean supportUpsertDelete);

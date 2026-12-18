@@ -89,6 +89,11 @@ public class RowDataSerializationSchema<T> implements RecordSerializationSchema<
         return reusableRowData;
     }
 
+    /** Whether the rows leave out the columns that hold the unavailable value of a flexible partial update. */
+    public boolean hasFlexibleRowProjection() {
+        return rowTransformer.hasFlexibleRowProjection();
+    }
+
     @Override
     public void close() {
 

@@ -14,6 +14,15 @@
 
 package com.starrocks.connector.flink.table.sink;
 
+import org.apache.flink.api.common.state.ListState;
+import org.apache.flink.api.common.state.ListStateDescriptor;
+import org.apache.flink.api.common.typeinfo.TypeHint;
+import org.apache.flink.api.common.typeinfo.TypeInformation;
+import org.apache.flink.runtime.checkpoint.OperatorSubtaskState;
+import org.apache.flink.runtime.state.FunctionInitializationContext;
+import org.apache.flink.runtime.state.FunctionSnapshotContext;
+import org.apache.flink.streaming.api.checkpoint.CheckpointedFunction;
+import org.apache.flink.streaming.api.functions.sink.SinkFunction;
 import org.apache.flink.streaming.api.operators.StreamSink;
 import org.apache.flink.streaming.util.OneInputStreamOperatorTestHarness;
 import org.apache.flink.table.api.DataTypes;
@@ -21,8 +30,12 @@ import org.apache.flink.table.api.TableSchema;
 import org.apache.flink.table.api.ValidationException;
 import org.apache.flink.table.data.RowData;
 import org.apache.flink.types.RowKind;
+import org.apache.flink.util.ExceptionUtils;
 
+import com.starrocks.connector.flink.manager.StarRocksSinkBufferEntity;
 import com.starrocks.connector.flink.row.sink.StarRocksTableRowTransformer;
+import com.starrocks.connector.flink.table.sink.v2.RowDataSerializationSchema;
+import com.starrocks.connector.flink.table.sink.v2.StarRocksSink;
 import com.starrocks.connector.flink.table.sink.v2.StringSerializationSchema;
 import com.starrocks.data.load.stream.LabelGeneratorFactory;
 import com.starrocks.data.load.stream.StreamLoadSnapshot;
@@ -34,9 +47,12 @@ import mockit.Mock;
 import mockit.MockUp;
 import org.junit.Test;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 
 import static com.starrocks.connector.flink.table.sink.StarRocksSinkOptionsFlexibleRowTest.UNAVAILABLE;
 import static com.starrocks.connector.flink.table.sink.StarRocksSinkOptionsFlexibleRowTest.UNAVAILABLE_OPTION;
@@ -46,6 +62,7 @@ import static com.starrocks.connector.flink.table.sink.StarRocksSinkOptionsFlexi
 import static com.starrocks.connector.flink.table.sink.StarRocksSinkOptionsFlexibleRowTest.flexible;
 import static com.starrocks.connector.flink.table.sink.StarRocksSinkOptionsFlexibleRowTest.mockColumns;
 import static com.starrocks.connector.flink.table.sink.StarRocksSinkOptionsFlexibleRowTest.mockVersion;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
@@ -154,6 +171,80 @@ public class StarRocksFlexibleSinkFunctionTest {
             fail("expected ValidationException");
         } catch (ValidationException expected) {
             assertTrue(expected.getMessage(), expected.getMessage().contains(UNAVAILABLE_OPTION));
+        }
+    }
+
+    @Test
+    public void testNewSinkApiNeedsTheFlexibleRowProjection() {
+        mockVersion();
+        mockColumns(Arrays.asList(column("id", "PRI", "bigint", 1), column("doc", "", "json", 2),
+                column("v", "", "int", 3)));
+        StarRocksSinkOptions options = flexible().withProperty(UNAVAILABLE_OPTION, UNAVAILABLE).build();
+        // The factory installs the projection, so the sink accepts the option.
+        assertNotNull(SinkFunctionFactory.createSink(options, CDC_SCHEMA, new StarRocksTableRowTransformer(null)));
+        // A sink created directly refuses it unless its rows go through the projection.
+        try {
+            new StarRocksSink<>(options, new StringSerializationSchema("db", "t"), null);
+            fail("expected ValidationException");
+        } catch (ValidationException expected) {
+            assertTrue(expected.getMessage(), expected.getMessage().contains(UNAVAILABLE_OPTION));
+        }
+        try {
+            new StarRocksSink<>(options, new RowDataSerializationSchema<>("db", "t", true, true, null,
+                    new StarRocksTableRowTransformer(null)), null);
+            fail("expected ValidationException");
+        } catch (ValidationException expected) {
+            assertTrue(expected.getMessage(), expected.getMessage().contains(UNAVAILABLE_OPTION));
+        }
+    }
+
+    @Test
+    public void testRestoreRefusesRowsBufferedByTheV1Sink() throws Exception {
+        OperatorSubtaskState v1State;
+        try (OneInputStreamOperatorTestHarness<RowData, Object> harness =
+                     new OneInputStreamOperatorTestHarness<>(new StreamSink<>(new V1StateSink()))) {
+            harness.open();
+            v1State = harness.snapshot(1L, 1L);
+        }
+
+        mockVersion();
+        mockColumns(Arrays.asList(column("id", "PRI", "bigint", 1), column("doc", "", "json", 2),
+                column("v", "", "int", 3)));
+        new MockUp<StreamLoadManagerV2>() {
+            @Mock
+            public void $init(StreamLoadProperties properties, boolean enableAutoCommit) {
+            }
+        };
+        StarRocksSinkOptions options = flexible().withProperty("sink.semantic", "exactly-once").build();
+        options.setSupportTransactionStreamLoad(true);
+        OneInputStreamOperatorTestHarness<RowData, Object> harness = new OneInputStreamOperatorTestHarness<>(
+                new StreamSink<>(new StarRocksDynamicSinkFunctionV2<>(
+                        options, CDC_SCHEMA, new StarRocksTableRowTransformer(null))));
+        // The V1 serializer left out the null columns of these rows, which this mode would keep.
+        try {
+            harness.initializeState(v1State);
+            fail("expected the restore to fail");
+        } catch (Exception expected) {
+            assertTrue(ExceptionUtils.findThrowableWithMessage(expected, "V1 sink").isPresent());
+        }
+    }
+
+    /** Leaves the state that StarRocksDynamicSinkFunction (V1) takes, with one row it has not loaded. */
+    private static class V1StateSink implements SinkFunction<RowData>, CheckpointedFunction {
+
+        private transient ListState<Map<String, StarRocksSinkBufferEntity>> bufferedRows;
+
+        @Override
+        public void initializeState(FunctionInitializationContext context) throws Exception {
+            bufferedRows = context.getOperatorStateStore().getListState(new ListStateDescriptor<>(
+                    "buffered-rows", TypeInformation.of(new TypeHint<Map<String, StarRocksSinkBufferEntity>>() {})));
+        }
+
+        @Override
+        public void snapshotState(FunctionSnapshotContext context) throws Exception {
+            StarRocksSinkBufferEntity entity = new StarRocksSinkBufferEntity("db", "t", "label");
+            entity.addToBuffer("{\"id\":1,\"v\":2,\"__op\":0}".getBytes(StandardCharsets.UTF_8));
+            bufferedRows.update(Collections.singletonList(Collections.singletonMap("db-t", entity)));
         }
     }
 

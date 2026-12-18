@@ -19,6 +19,8 @@ import org.apache.flink.types.RowKind;
 
 import com.starrocks.connector.flink.row.sink.FlexibleRowProjection;
 import com.starrocks.connector.flink.row.sink.StarRocksTableRowTransformer;
+import com.starrocks.connector.flink.table.sink.v2.RowDataSerializationSchema;
+import com.starrocks.connector.flink.table.sink.v2.StarRocksSink;
 import com.starrocks.connector.flink.table.sink.v2.StringSerializationSchema;
 import com.starrocks.connector.flink.tools.JsonWrapper;
 import org.junit.Test;
@@ -76,6 +78,20 @@ public class StarRocksFlexibleSinkTest {
         }
         try {
             SinkFunctionFactory.createSink(options, new StringSerializationSchema("db", "t"));
+            fail("expected ValidationException");
+        } catch (ValidationException expected) {
+            assertTrue(expected.getMessage(), expected.getMessage().contains(UNAVAILABLE_OPTION));
+        }
+        // So does a sink created directly, unless its rows go through the projection.
+        try {
+            new StarRocksSink<>(options, new StringSerializationSchema("db", "t"), null);
+            fail("expected ValidationException");
+        } catch (ValidationException expected) {
+            assertTrue(expected.getMessage(), expected.getMessage().contains(UNAVAILABLE_OPTION));
+        }
+        try {
+            new StarRocksSink<>(options, new RowDataSerializationSchema<>("db", "t", true, true, null,
+                    new StarRocksTableRowTransformer(null)), null);
             fail("expected ValidationException");
         } catch (ValidationException expected) {
             assertTrue(expected.getMessage(), expected.getMessage().contains(UNAVAILABLE_OPTION));

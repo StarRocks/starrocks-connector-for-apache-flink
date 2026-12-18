@@ -49,6 +49,11 @@ public class StarRocksSink<InputT>
             StarRocksSinkOptions sinkOptions,
             RecordSerializationSchema<InputT> serializationSchema,
             StreamLoadProperties streamLoadProperties) {
+        // Any other schema writes the rows it is given, unavailable values included.
+        if (sinkOptions != null && !(serializationSchema instanceof RowDataSerializationSchema
+                && ((RowDataSerializationSchema<?>) serializationSchema).hasFlexibleRowProjection())) {
+            sinkOptions.checkUnavailableValueNeedsRowBuilder();
+        }
         this.sinkOptions = sinkOptions;
         this.serializationSchema = serializationSchema;
         this.streamLoadProperties = streamLoadProperties;
