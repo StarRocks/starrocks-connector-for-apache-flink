@@ -42,6 +42,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
 public class StarRocksSinkTable {
 
     private final String database;
@@ -127,7 +129,7 @@ public class StarRocksSinkTable {
         }
 
         if (sinkOptions.isFlexiblePartialUpdate()) {
-            validateForFlexiblePartialUpdate(sinkOptions, flinkSchema, rows, primaryKeys);
+            validateForFlexiblePartialUpdate(sinkOptions, flinkSchema, rows);
         }
 
         if (sinkOptions.hasColumnMappingProperty()) {
@@ -181,7 +183,20 @@ public class StarRocksSinkTable {
     }
 
     private void validateForFlexiblePartialUpdate(StarRocksSinkOptions sinkOptions, ResolvedSchema flinkSchema,
-                                                  List<Map<String, Object>> columns, List<String> primaryKeys) {
+                                                  List<Map<String, Object>> columns) {
+        // The server matches column names with this comparator. Lower-casing the names first would not match the
+        // same ones: the result depends on the locale, and can be longer than the name.
+        Set<String> primaryKeys = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+        Map<String, String> columnNames = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+        Map<String, String> columnTypes = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+        for (Map<String, Object> column : columns) {
+            String name = column.get("COLUMN_NAME").toString();
+            columnNames.put(name, name);
+            columnTypes.put(name, column.get("DATA_TYPE").toString().toLowerCase(Locale.ROOT));
+            if ("PRI".equals(column.get("COLUMN_KEY").toString())) {
+                primaryKeys.add(name);
+            }
+        }
         if (primaryKeys.isEmpty()) {
             throw new IllegalArgumentException("Flexible partial update only supports primary key tables, but "
                     + database + "." + table + " is not one.");
@@ -196,42 +211,34 @@ public class StarRocksSinkTable {
                     + "column once, spelled as the Flink column is, but the primary key is " + keys
                     + " and the Flink columns are " + flinkSchema.getColumnNames() + ".");
         }
-        // The server matches the keys of a JSON row to column names case sensitively, and treats a key
-        // it does not recognize as absent. A differently cased Flink column would silently not be updated.
-        // Locale.ROOT keeps these lookups from depending on the JVM's locale: a Turkish one lower-cases I to ı.
-        Map<String, String> columnNames = new HashMap<>();
-        Map<String, String> columnTypes = new HashMap<>();
-        for (Map<String, Object> column : columns) {
-            String name = column.get("COLUMN_NAME").toString();
-            columnNames.put(name.toLowerCase(Locale.ROOT), name);
-            columnTypes.put(name.toLowerCase(Locale.ROOT), column.get("DATA_TYPE").toString().toLowerCase(Locale.ROOT));
-        }
         // A mapping in the columns header can compute a column that a JSON key cannot write.
-        Set<String> mappedColumns =
-                StarRocksSinkOptions.columnsMappingTargets(sinkOptions.getColumnsHeaderOfSinkTable());
+        Set<String> mappedColumns = StarRocksSinkOptions.columnsMappingTargets(
+                sinkOptions.getSinkStreamLoadProperties().get(StarRocksSinkOptions.COLUMNS_KEY));
+        String columnsOption =
+                "'" + StarRocksSinkOptions.SINK_PROPERTIES_PREFIX + StarRocksSinkOptions.COLUMNS_KEY + "'";
         // A delete row carries only the primary key, so a mapping that computes a key column may lack the other
         // fields it reads. The server would then compute another key, and the delete would miss the row or fail.
         for (String mapped : mappedColumns) {
-            // primaryKeys were lower-cased in the default locale; equalsIgnoreCase matches them in any locale.
-            if (primaryKeys.stream().anyMatch(mapped::equalsIgnoreCase)) {
+            if (primaryKeys.contains(mapped)) {
                 throw new IllegalArgumentException("Flexible partial update cannot compute the primary key column '"
-                        + mapped + "' of " + database + "." + table + " with a mapping in "
-                        + sinkOptions.describeColumnsHeaderOfSinkTable() + ". The connector writes a delete as its "
-                        + "primary key columns only, so the mapping would not get the other fields it may read, "
-                        + "and the delete would miss the row or fail the load. Compute the key in the Flink query "
-                        + "instead.");
+                        + mapped + "' of " + database + "." + table + " with a mapping in " + columnsOption
+                        + ". The connector writes a delete as its primary key columns only, so the mapping would not "
+                        + "get the other fields it may read, and the delete would miss the row or fail the load. "
+                        + "Compute the key in the Flink query instead.");
             }
         }
         // The server computes a mapping of __op with NULL for the fields a row leaves out, so the operation of a
         // delete, which carries only the primary key, or of an update that leaves a TOAST column out could flip.
         if (mappedColumns.contains(StarRocksSinkOP.COLUMN_KEY)) {
             throw new IllegalArgumentException("Flexible partial update cannot compute '" + StarRocksSinkOP.COLUMN_KEY
-                    + "' with a mapping in " + sinkOptions.describeColumnsHeaderOfSinkTable() + ". The server "
-                    + "computes the mapping with NULL for every field a row leaves out, and a delete row carries only "
-                    + "its primary key, so a delete could turn into an upsert. Remove the mapping.");
+                    + "' with a mapping in " + columnsOption + ". The server computes the mapping with NULL for every "
+                    + "field a row leaves out, and a delete row carries only its primary key, so a delete could turn "
+                    + "into an upsert. Remove the mapping.");
         }
+        // The server matches the keys of a JSON row to column names case sensitively, and treats a key
+        // it does not recognize as absent. A differently cased Flink column would silently not be updated.
         for (String field : flinkSchema.getColumnNames()) {
-            String columnName = columnNames.get(field.toLowerCase(Locale.ROOT));
+            String columnName = columnNames.get(field);
             if (columnName != null && !columnName.equals(field)) {
                 throw new IllegalArgumentException("Flexible partial update matches column names case sensitively, "
                         + "but the Flink column '" + field + "' is '" + columnName + "' in " + database + "." + table
@@ -239,14 +246,14 @@ public class StarRocksSinkTable {
             }
             // These types only take a value through a function in a columns mapping. Unless a mapping computes
             // the column, the server rejects every row that carries its key.
-            String columnType = columnTypes.get(field.toLowerCase(Locale.ROOT));
+            String columnType = columnTypes.get(field);
             if (TYPES_FLEXIBLE_ROW_CANNOT_WRITE.contains(columnType) && !mappedColumns.contains(field)) {
                 throw new IllegalArgumentException("Flexible partial update cannot write the "
                         + columnType + " column '" + field + "' of " + database + "." + table
                         + " from a JSON key, and the server rejects every row that carries it. Remove it from the "
                         + "Flink table, and it keeps its current value, or compute it with a mapping in "
-                        + sinkOptions.describeColumnsHeaderOfSinkTable()
-                        + ", such as " + field + "=" + MAPPING_FUNCTIONS.get(columnType) + "(<source field>).");
+                        + columnsOption + ", such as " + field + "=" + MAPPING_FUNCTIONS.get(columnType)
+                        + "(<source field>).");
             }
         }
         if (sinkOptions.getFlexiblePartialUpdateUnavailableValue() != null) {

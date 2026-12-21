@@ -332,20 +332,23 @@ public class StarRocksSinkOptionsFlexibleRowTest {
     }
 
     @Test
-    public void testTableOverridesAreChecked() {
+    public void testTableOverridesCannotSetTheHeadersOfTheMode() {
         mockVersion();
-        assertOverrideRefused(flexible().build(), jsonOverride().addProperty("where", "a > 1"), "where");
-        assertOverrideRefused(flexible().build(), jsonOverride().addProperty("JSONPATHS", "[\"$.a\"]"), "jsonpaths");
-        Map<String, String> common = new HashMap<>();
-        common.put("merge_condition", "a");
-        assertOverrideRefused(flexible().build(), jsonOverride().addCommonProperties(common), "merge_condition");
-        assertOverrideRefused(flexible().build(), jsonOverride().addProperty("enable_merge_commit", "true"),
-                "merge commit");
-        assertOverrideRefused(flexible().build(), jsonOverride().addProperty("partial_update_mode", "row"), "turn it off");
-        assertOverrideRefused(flexible().build(), jsonOverride().addProperty("partial_update", "false"), "turn it off");
+        // Refused by name: in any case, with any value, null included, and in the common properties too.
+        for (String header : new String[] {"partial_update", "PARTIAL_UPDATE_MODE", "format", "Columns",
+            "enable_merge_commit", "JSONPATHS", "where", "merge_condition"}) {
+            assertOverrideRefused(flexible().build(), jsonOverride().addProperty(header, null), "'" + header + "'");
+            assertOverrideRefused(flexible().build(),
+                    jsonOverride().addCommonProperties(Collections.singletonMap(header, "true")), "'" + header + "'");
+        }
+        assertOverrideRefused(flexible().build(), jsonOverride().columns("id,uv=hll_hash(user_id)"), "'columns'");
         assertOverrideRefused(flexible().build(),
                 StreamLoadTableProperties.builder().streamLoadDataFormat(new StreamLoadDataFormat.CSVFormat()), "json");
-        assertOverrideRefused(flexible().build(), jsonOverride().addProperty("format", "csv"), "json");
+
+        // Any other header can be set for one table.
+        StarRocksSinkOptions options = flexible().build();
+        options.addTableProperties(jsonOverride().database("db").table("other").addProperty("timeout", "60").build());
+        assertNotNull(properties(options));
     }
 
     @Test
@@ -353,30 +356,15 @@ public class StarRocksSinkOptionsFlexibleRowTest {
         mockVersion();
         assertOverrideRefused(base().withProperty("sink.properties.format", "json").build(),
                 jsonOverride().addProperty("partial_update_mode", "flexible_row"), "flexible_row");
-    }
-
-    @Test
-    public void testHeaderSetTwiceInDifferentCasesIsRefused() {
-        mockVersion();
-        // A load sends only one of them, so the checks could judge the other.
-        assertOverrideRefused(flexible().build(),
-                jsonOverride().addProperty("columns", "id").addProperty("COLUMNS", "id,__op=1"), "more than once");
-        // Nor can a second spelling turn the mode on behind the sink's checks.
         assertOverrideRefused(base().withProperty("sink.properties.format", "json").build(),
                 jsonOverride().addProperty("partial_update_mode", "row")
                         .addProperty("PARTIAL_UPDATE_MODE", "flexible_row"), "flexible_row");
-    }
 
-    @Test
-    public void testPlainOverrideIsAccepted() {
-        mockVersion();
-        StarRocksSinkOptions options = flexible().build();
+        // The table's own value replaces the common one, so no load sends flexible_row.
+        StarRocksSinkOptions options = base().withProperty("sink.properties.format", "json").build();
         options.addTableProperties(jsonOverride().database("db").table("other")
-                .addProperty("partial_update_mode", "flexible_row")
-                .addProperty("timeout", "60")
-                .columns("id,uv=hll_hash(user_id)")
-                .build());
-
+                .addCommonProperties(Collections.singletonMap("partial_update_mode", "flexible_row"))
+                .addProperty("partial_update_mode", "row").build());
         assertNotNull(properties(options));
     }
 
@@ -565,26 +553,37 @@ public class StarRocksSinkOptionsFlexibleRowTest {
     }
 
     @Test
-    public void testChecksDoNotDependOnTheDefaultLocale() {
+    public void testNamesAreMatchedLikeTheServer() {
         Locale defaultLocale = Locale.getDefault();
-        // A Turkish locale lower-cases I to a dotless i, so ID and TITLE would no longer match id and title.
-        Locale.setDefault(new Locale("tr", "TR"));
         try {
-            mockColumns(Arrays.asList(column("id", "PRI", "bigint", 1), column("TITLE", "", "varchar", 2)));
-            try {
-                validate(flexible().build(), schema(Collections.singletonList("id"),
-                        Column.physical("id", DataTypes.BIGINT().notNull()),
-                        Column.physical("title", DataTypes.STRING())));
-                fail("expected IllegalArgumentException");
-            } catch (IllegalArgumentException expected) {
-                assertTrue(expected.getMessage(), expected.getMessage().contains("'title' is 'TITLE'"));
-            }
-            try {
-                validate(flexible().withProperty("sink.properties.columns", "id,`ID`=id+1").build(),
-                        schema(Collections.singletonList("id"), Column.physical("id", DataTypes.BIGINT().notNull())));
-                fail("expected IllegalArgumentException");
-            } catch (IllegalArgumentException expected) {
-                assertTrue(expected.getMessage(), expected.getMessage().contains("primary key column 'ID'"));
+            // A Turkish locale lower-cases I to a dotless i. Any other one lower-cases \u0130, a dotted I, to two
+            // characters. The server matches both with i.
+            for (Locale locale : new Locale[] {Locale.ENGLISH, new Locale("tr", "TR")}) {
+                Locale.setDefault(locale);
+                for (String[] names : new String[][] {{"TITLE", "title"}, {"T\u0130TLE", "title"}}) {
+                    mockColumns(Arrays.asList(column("id", "PRI", "bigint", 1), column(names[0], "", "varchar", 2)));
+                    try {
+                        validate(flexible().build(), schema(Collections.singletonList("id"),
+                                Column.physical("id", DataTypes.BIGINT().notNull()),
+                                Column.physical(names[1], DataTypes.STRING())));
+                        fail("expected IllegalArgumentException for " + names[0] + " in " + locale);
+                    } catch (IllegalArgumentException expected) {
+                        assertTrue(expected.getMessage(), expected.getMessage()
+                                .contains("'" + names[1] + "' is '" + names[0] + "'"));
+                    }
+                }
+                for (String[] names : new String[][] {{"id", "ID"}, {"\u0130D", "id"}}) {
+                    mockColumns(Collections.singletonList(column(names[0], "PRI", "bigint", 1)));
+                    try {
+                        validate(flexible().withProperty("sink.properties.columns", names[1] + "=42").build(),
+                                schema(Collections.singletonList(names[0]),
+                                        Column.physical(names[0], DataTypes.BIGINT().notNull())));
+                        fail("expected IllegalArgumentException for " + names[0] + " in " + locale);
+                    } catch (IllegalArgumentException expected) {
+                        assertTrue(expected.getMessage(),
+                                expected.getMessage().contains("primary key column '" + names[1] + "'"));
+                    }
+                }
             }
         } finally {
             Locale.setDefault(defaultLocale);
@@ -609,74 +608,6 @@ public class StarRocksSinkOptionsFlexibleRowTest {
             }
         }
         validate(flexible().build(), schema(Arrays.asList("k2", "id"), columns));
-    }
-
-    @Test
-    public void testMappingChecksReadTheColumnsRegisteredForTheTable() {
-        mockColumns(Arrays.asList(column("id", "PRI", "bigint", 1), column("uv", "", "hll", 2)));
-        ResolvedSchema schema = schema(Collections.singletonList("id"),
-                Column.physical("id", DataTypes.BIGINT().notNull()), Column.physical("uv", DataTypes.STRING()));
-
-        // The override's header replaces the sink's, so the load would send uv without its mapping.
-        StarRocksSinkOptions dropsTheMapping = flexible()
-                .withProperty("sink.properties.columns", "uv=hll_hash(uv)").build();
-        dropsTheMapping.addTableProperties(jsonOverride().database("db").table("t").columns("id,uv").build());
-        try {
-            validate(dropsTheMapping, schema);
-            fail("expected IllegalArgumentException");
-        } catch (IllegalArgumentException expected) {
-            assertTrue(expected.getMessage(), expected.getMessage().contains("'uv'"));
-            assertTrue(expected.getMessage(), expected.getMessage().contains("registered for db.t"));
-        }
-
-        // A mapping that only the override carries is sent, so the table is accepted.
-        StarRocksSinkOptions mapsInTheOverride = flexible().build();
-        mapsInTheOverride.addTableProperties(jsonOverride().database("db").table("t")
-                .addProperty("columns", "uv=hll_hash(uv)").build());
-        validate(mapsInTheOverride, schema);
-
-        // The last override of the table is the one the load uses.
-        StarRocksSinkOptions replacedOverride = flexible().build();
-        replacedOverride.addTableProperties(jsonOverride().database("db").table("t").columns("id,uv").build());
-        replacedOverride.addTableProperties(jsonOverride().database("db").table("t")
-                .columns("uv=hll_hash(uv)").build());
-        validate(replacedOverride, schema);
-
-        // These overrides leave this table's header to the sink: one of another table, one registered under
-        // another unique key, which the sdk never looks up, one whose columns are only in its common map, which
-        // the sdk does not send, and one of another table registered under this table's key, whose per table
-        // headers the sdk drops when it rebinds the override to this table.
-        Map<String, String> commonColumns = new HashMap<>();
-        commonColumns.put("columns", "uv=hll_hash(uv)");
-        StreamLoadTableProperties[] unusedOverrides = {
-            jsonOverride().database("db").table("other").columns("uv=hll_hash(uv)").build(),
-            jsonOverride().uniqueKey("custom").database("db").table("t").columns("uv=hll_hash(uv)").build(),
-            jsonOverride().database("db").table("t").addCommonProperties(commonColumns).build(),
-            jsonOverride().uniqueKey("db-t").database("db").table("other")
-                    .addProperty("columns", "uv=hll_hash(uv)").build()
-        };
-        for (StreamLoadTableProperties override : unusedOverrides) {
-            StarRocksSinkOptions options = flexible().build();
-            options.addTableProperties(override);
-            try {
-                validate(options, schema);
-                fail("expected IllegalArgumentException for " + override.getUniqueKey());
-            } catch (IllegalArgumentException expected) {
-                assertTrue(expected.getMessage(), expected.getMessage().contains("'sink.properties.columns'"));
-            }
-        }
-
-        // A key mapping in the override is refused like one in the sink's header.
-        StarRocksSinkOptions keyInTheOverride = flexible().build();
-        keyInTheOverride.addTableProperties(jsonOverride().database("db").table("t")
-                .columns("uv=hll_hash(uv),id=id+1").build());
-        try {
-            validate(keyInTheOverride, schema);
-            fail("expected IllegalArgumentException");
-        } catch (IllegalArgumentException expected) {
-            assertTrue(expected.getMessage(), expected.getMessage().contains("primary key column 'id'"));
-            assertTrue(expected.getMessage(), expected.getMessage().contains("registered for db.t"));
-        }
     }
 
     @Test

@@ -696,9 +696,13 @@ work with this mode:
   which columns the header computes.
 - The Flink primary key names a column twice, or in another case than the Flink column, which a schema built in a
   DataStream job can allow. The connector would leave that key column out of a delete.
+- Properties registered for one table with `StarRocksSinkOptions.addTableProperties` set `format`, `columns`,
+  `partial_update`, `partial_update_mode`, `enable_merge_commit`, `jsonpaths`, `where` or `merge_condition`, to any
+  value. The sink's own properties decide these for every table.
 - An exactly-once job restores the state of a `sink.version=V1` sink that still holds rows. Those rows were serialized
-  without their null columns, which this mode would keep. Restore the state once without this mode, and enable it from
-  a savepoint that job takes after it has processed records.
+  without their null columns, which this mode would keep. Restore the state without this mode first, let the job write
+  records, which loads those rows too, and stop it with a savepoint. That savepoint still holds the rows, so then start
+  the job with this mode and without the state of the sink.
 
 For Flink SQL and for a DataStream job with a `StarRocksSinkRowBuilder`, the connector writes a null as an explicit
 `null`, and a delete as its primary key and `__op` only. For a DataStream job that writes JSON strings or uses its own

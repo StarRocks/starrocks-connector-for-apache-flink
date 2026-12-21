@@ -27,7 +27,6 @@ import org.apache.flink.util.Preconditions;
 import com.starrocks.connector.flink.manager.StarRocksSinkTable;
 import com.starrocks.connector.flink.row.sink.StarRocksDelimiterParser;
 import com.starrocks.data.load.stream.StreamLoadDataFormat;
-import com.starrocks.data.load.stream.StreamLoadUtils;
 import com.starrocks.data.load.stream.mergecommit.LoadParameters;
 import com.starrocks.data.load.stream.properties.StreamLoadProperties;
 import com.starrocks.data.load.stream.properties.StreamLoadTableProperties;
@@ -306,6 +305,17 @@ public class StarRocksSinkOptions implements Serializable {
                 + "that leaves out a column it names would lose its update");
         HEADERS_REFUSED_BY_FLEXIBLE_ROW.put("merge_condition", "the server has no conditional update for rows that "
                 + "write different columns");
+    }
+
+    // The headers that the checks of a flexible partial update judge. The checks look only at the sink's own
+    // properties, so the properties registered for one table must not set them.
+    private static final Set<String> HEADERS_CHECKED_ONLY_ON_THE_SINK =
+            new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+
+    static {
+        HEADERS_CHECKED_ONLY_ON_THE_SINK.addAll(HEADERS_REFUSED_BY_FLEXIBLE_ROW.keySet());
+        HEADERS_CHECKED_ONLY_ON_THE_SINK.addAll(Arrays.asList(PARTIAL_UPDATE_KEY, PARTIAL_UPDATE_MODE_KEY,
+                FORMAT_KEY, COLUMNS_KEY, LoadParameters.ENABLE_MERGE_COMMIT));
     }
 
     private final ReadableConfig tableOptions;
@@ -704,52 +714,6 @@ public class StarRocksSinkOptions implements Serializable {
         }
     }
 
-    /**
-     * The columns header that a load into this sink's own table sends. The sdk looks up an override by the
-     * table's unique key, uses the last one registered under it in place of the sink's table properties,
-     * and sends its headers over the sink's, so a check that read only 'sink.properties.columns' would
-     * judge a header the load does not send.
-     */
-    @Nullable
-    public String getColumnsHeaderOfSinkTable() {
-        String registered = registeredColumnsHeaderOfSinkTable();
-        return registered != null ? registered : getSinkStreamLoadProperties().get(COLUMNS_KEY);
-    }
-
-    /** Names where {@link #getColumnsHeaderOfSinkTable()} is set, for error messages. */
-    public String describeColumnsHeaderOfSinkTable() {
-        if (registeredColumnsHeaderOfSinkTable() != null) {
-            return "the '" + COLUMNS_KEY + "' property registered for " + getDatabaseName() + "." + getTableName();
-        }
-        return "'" + SINK_PROPERTIES_PREFIX + COLUMNS_KEY + "'";
-    }
-
-    @Nullable
-    private String registeredColumnsHeaderOfSinkTable() {
-        if (getDatabaseName() == null || getTableName() == null) {
-            return null;
-        }
-        // An override registered under another unique key is never used for this table. The sdk sends the
-        // per table map of an override as headers, and never its common map.
-        String uniqueKey = StreamLoadUtils.getTableUniqueKey(getDatabaseName(), getTableName());
-        StreamLoadTableProperties registered = null;
-        for (StreamLoadTableProperties tableProperties : tablePropertiesList) {
-            if (uniqueKey.equals(tableProperties.getUniqueKey())) {
-                registered = tableProperties;
-            }
-        }
-        if (registered == null) {
-            return null;
-        }
-        if (!getDatabaseName().equals(registered.getDatabase()) || !getTableName().equals(registered.getTable())) {
-            // An override of another table registered under this key is rebound to this table the way
-            // StreamLoadProperties#getTableProperties rebinds it, and the load sends the headers of that copy.
-            registered = StreamLoadTableProperties.builder().copyFrom(registered)
-                    .database(getDatabaseName()).table(getTableName()).build();
-        }
-        return lookupIgnoreCase(registered.getProperties(), COLUMNS_KEY);
-    }
-
     public boolean isMultiTableTransactionEnabled() {
         return tableOptions.get(SINK_MULTI_TABLE_TXN_ENABLED);
     }
@@ -1145,16 +1109,20 @@ public class StarRocksSinkOptions implements Serializable {
     }
 
     /**
-     * The global validation runs before addTableProperties, so it never saw these overrides. The sdk
-     * prefers an override over the sink's headers, so one could turn this table back into a plain
-     * partial update, or enable flexible partial update without the checks that keep it safe.
+     * The global validation runs before addTableProperties, so it never saw these overrides. The sdk sends
+     * an override's headers over the sink's, so one could turn this table back into a plain partial update,
+     * or enable flexible partial update without the checks that keep it safe.
      */
     private void checkTableOverrideForFlexibleRow(StreamLoadTableProperties tableProperties) {
         String table = tableProperties.getDatabase() + "." + tableProperties.getTable();
         if (!isFlexiblePartialUpdate()) {
-            // Every spelling counts: the load sends only one of them, and any could be this one.
-            for (String mode : headerValues(tableProperties, PARTIAL_UPDATE_MODE_KEY)) {
-                if (FLEXIBLE_ROW_MODE.equalsIgnoreCase(mode.trim())) {
+            // A load sends the per table headers, and a merge commit load the common ones below them.
+            Map<String, String> headers = new HashMap<>(tableProperties.getCommonProperties());
+            headers.putAll(tableProperties.getProperties());
+            for (Map.Entry<String, String> header : headers.entrySet()) {
+                String mode = header.getValue();
+                if (PARTIAL_UPDATE_MODE_KEY.equalsIgnoreCase(header.getKey())
+                        && mode != null && FLEXIBLE_ROW_MODE.equalsIgnoreCase(mode.trim())) {
                     throw new ValidationException("The properties registered for " + table + " set '"
                             + PARTIAL_UPDATE_MODE_KEY + "=" + mode + "'. Enable it with '" + FLEXIBLE_ROW_OPTION
                             + "' on the sink instead, so that the options it depends on are checked.");
@@ -1162,56 +1130,21 @@ public class StarRocksSinkOptions implements Serializable {
             }
             return;
         }
-        // The load sends one value for each header whatever its case, and which one depends on the order of a
-        // hash map, so the checks below could judge a value the load does not send.
-        Set<String> headers = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
-        for (String header : tableProperties.getProperties().keySet()) {
-            if (!headers.add(header)) {
-                throw new ValidationException("The properties registered for " + table + " set the header '"
-                        + header + "' more than once in different cases, and a load would send only one of them, so "
-                        + "flexible partial update cannot check it. Set it once.");
-            }
-        }
-        String mode = headerValue(tableProperties, PARTIAL_UPDATE_MODE_KEY);
-        for (String header : HEADERS_REFUSED_BY_FLEXIBLE_ROW.keySet()) {
-            if (headerValue(tableProperties, header) != null) {
-                throw flexibleRowError("cannot be combined with '" + header + "', but the properties registered for "
-                        + table + " set it.");
-            }
-        }
-        if ("true".equalsIgnoreCase(headerValue(tableProperties, LoadParameters.ENABLE_MERGE_COMMIT))) {
-            throw flexibleRowError("does not support merge commit, but the properties registered for " + table
-                    + " enable it.");
-        }
-        String partialUpdate = headerValue(tableProperties, PARTIAL_UPDATE_KEY);
-        if ((mode != null && !FLEXIBLE_ROW_MODE.equals(mode))
-                || (partialUpdate != null && !"true".equalsIgnoreCase(partialUpdate))) {
-            throw flexibleRowError("is set on the sink, but the properties registered for " + table
-                    + " turn it off, and that table would get a plain partial update.");
-        }
-        String format = headerValue(tableProperties, FORMAT_KEY);
-        if (!(tableProperties.getDataFormat() instanceof StreamLoadDataFormat.JSONFormat)
-                || (format != null && !StreamLoadFormat.JSON.name().equalsIgnoreCase(format))) {
-            throw flexibleRowError("needs the json format, but the properties registered for " + table
-                    + " set another one.");
-        }
-    }
-
-    /** Every value an override gives a header, in any case, from its per table map and its common map. */
-    private static List<String> headerValues(StreamLoadTableProperties tableProperties, String header) {
-        List<String> values = new ArrayList<>();
-        for (Map<String, String> properties
+        // Refused by name, whatever the case or the value, so that the checks do not have to work out which value
+        // the sdk would send for this table.
+        for (Map<String, String> headers
                 : Arrays.asList(tableProperties.getProperties(), tableProperties.getCommonProperties())) {
-            if (properties == null) {
-                continue;
-            }
-            for (Map.Entry<String, String> property : properties.entrySet()) {
-                if (header.equalsIgnoreCase(property.getKey()) && property.getValue() != null) {
-                    values.add(property.getValue());
+            for (String header : headers.keySet()) {
+                if (HEADERS_CHECKED_ONLY_ON_THE_SINK.contains(header)) {
+                    throw flexibleRowError("checks '" + header + "' only in the sink's own properties, but the "
+                            + "properties registered for " + table + " set it. Remove it from them.");
                 }
             }
         }
-        return values;
+        if (!(tableProperties.getDataFormat() instanceof StreamLoadDataFormat.JSONFormat)) {
+            throw flexibleRowError("needs the json format, but the properties registered for " + table
+                    + " set another one.");
+        }
     }
 
     private static String lookupIgnoreCase(Map<String, String> properties, String header) {
