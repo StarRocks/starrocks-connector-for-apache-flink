@@ -356,16 +356,14 @@ public class StarRocksSinkOptionsFlexibleRowTest {
         mockVersion();
         assertOverrideRefused(base().withProperty("sink.properties.format", "json").build(),
                 jsonOverride().addProperty("partial_update_mode", "flexible_row"), "flexible_row");
+        // Nor when another spelling or the table's own value says otherwise: the sdk may still send this one.
         assertOverrideRefused(base().withProperty("sink.properties.format", "json").build(),
                 jsonOverride().addProperty("partial_update_mode", "row")
                         .addProperty("PARTIAL_UPDATE_MODE", "flexible_row"), "flexible_row");
-
-        // The table's own value replaces the common one, so no load sends flexible_row.
-        StarRocksSinkOptions options = base().withProperty("sink.properties.format", "json").build();
-        options.addTableProperties(jsonOverride().database("db").table("other")
-                .addCommonProperties(Collections.singletonMap("partial_update_mode", "flexible_row"))
-                .addProperty("partial_update_mode", "row").build());
-        assertNotNull(properties(options));
+        assertOverrideRefused(base().withProperty("sink.properties.format", "json").build(),
+                jsonOverride().addProperty("partial_update_mode", "row")
+                        .addCommonProperties(Collections.singletonMap("partial_update_mode", "flexible_row")),
+                "flexible_row");
     }
 
     @Test
@@ -486,6 +484,39 @@ public class StarRocksSinkOptionsFlexibleRowTest {
 
         // A non flexible load keeps matching names case insensitively.
         validate(base().withProperty("sink.properties.format", "json").build(), schema);
+    }
+
+    @Test
+    public void testFieldsOutsideTheTableNeedAMapping() {
+        // Lower-cased, \u0130 is i with a combining dot, but the server would not take that key for the column.
+        mockColumns(Arrays.asList(column("id", "PRI", "bigint", 1), column("uv", "", "hll", 2),
+                column("\u0130", "", "varchar", 3)));
+        Column id = Column.physical("id", DataTypes.BIGINT().notNull());
+        for (String field : new String[] {"i\u0307", "user_id"}) {
+            ResolvedSchema schema = schema(Collections.singletonList("id"), id,
+                    Column.physical(field, DataTypes.STRING()));
+            try {
+                validate(flexible().build(), schema);
+                fail("expected IllegalArgumentException for " + field);
+            } catch (IllegalArgumentException expected) {
+                assertTrue(expected.getMessage(),
+                        expected.getMessage().contains("cannot write the Flink column '" + field + "'"));
+            }
+            // It can be the source of a mapping.
+            validate(flexible().withProperty("sink.properties.columns",
+                    "id,`" + field + "`,uv=hll_hash(`" + field + "`)").build(), schema);
+        }
+
+        // A key column cannot, whatever the header says.
+        mockColumns(Collections.singletonList(column("\u0130", "PRI", "bigint", 1)));
+        try {
+            validate(flexible().withProperty("sink.properties.columns", "`i\u0307`").build(),
+                    schema(Collections.singletonList("i\u0307"),
+                            Column.physical("i\u0307", DataTypes.BIGINT().notNull())));
+            fail("expected IllegalArgumentException");
+        } catch (IllegalArgumentException expected) {
+            assertTrue(expected.getMessage(), expected.getMessage().contains("cannot write the Flink column"));
+        }
     }
 
     @Test

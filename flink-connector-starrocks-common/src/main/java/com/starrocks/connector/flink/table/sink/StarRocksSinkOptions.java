@@ -1115,33 +1115,26 @@ public class StarRocksSinkOptions implements Serializable {
      */
     private void checkTableOverrideForFlexibleRow(StreamLoadTableProperties tableProperties) {
         String table = tableProperties.getDatabase() + "." + tableProperties.getTable();
-        if (!isFlexiblePartialUpdate()) {
-            // A load sends the per table headers, and a merge commit load the common ones below them.
-            Map<String, String> headers = new HashMap<>(tableProperties.getCommonProperties());
-            headers.putAll(tableProperties.getProperties());
+        boolean flexible = isFlexiblePartialUpdate();
+        // Both maps are searched by name, whatever the case. Which value a load sends also depends on merge commit
+        // and on the table that the sdk binds the override to, so the checks do not try to work it out.
+        for (Map<String, String> headers
+                : Arrays.asList(tableProperties.getProperties(), tableProperties.getCommonProperties())) {
             for (Map.Entry<String, String> header : headers.entrySet()) {
-                String mode = header.getValue();
+                if (flexible && HEADERS_CHECKED_ONLY_ON_THE_SINK.contains(header.getKey())) {
+                    throw flexibleRowError("checks '" + header.getKey() + "' only in the sink's own properties, but "
+                            + "the properties registered for " + table + " set it. Remove it from them.");
+                }
+                String value = header.getValue();
                 if (PARTIAL_UPDATE_MODE_KEY.equalsIgnoreCase(header.getKey())
-                        && mode != null && FLEXIBLE_ROW_MODE.equalsIgnoreCase(mode.trim())) {
+                        && value != null && FLEXIBLE_ROW_MODE.equalsIgnoreCase(value.trim())) {
                     throw new ValidationException("The properties registered for " + table + " set '"
-                            + PARTIAL_UPDATE_MODE_KEY + "=" + mode + "'. Enable it with '" + FLEXIBLE_ROW_OPTION
+                            + PARTIAL_UPDATE_MODE_KEY + "=" + value + "'. Enable it with '" + FLEXIBLE_ROW_OPTION
                             + "' on the sink instead, so that the options it depends on are checked.");
                 }
             }
-            return;
         }
-        // Refused by name, whatever the case or the value, so that the checks do not have to work out which value
-        // the sdk would send for this table.
-        for (Map<String, String> headers
-                : Arrays.asList(tableProperties.getProperties(), tableProperties.getCommonProperties())) {
-            for (String header : headers.keySet()) {
-                if (HEADERS_CHECKED_ONLY_ON_THE_SINK.contains(header)) {
-                    throw flexibleRowError("checks '" + header + "' only in the sink's own properties, but the "
-                            + "properties registered for " + table + " set it. Remove it from them.");
-                }
-            }
-        }
-        if (!(tableProperties.getDataFormat() instanceof StreamLoadDataFormat.JSONFormat)) {
+        if (flexible && !(tableProperties.getDataFormat() instanceof StreamLoadDataFormat.JSONFormat)) {
             throw flexibleRowError("needs the json format, but the properties registered for " + table
                     + " set another one.");
         }

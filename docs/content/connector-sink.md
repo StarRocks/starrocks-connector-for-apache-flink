@@ -700,9 +700,7 @@ work with this mode:
   `partial_update`, `partial_update_mode`, `enable_merge_commit`, `jsonpaths`, `where` or `merge_condition`, to any
   value. The sink's own properties decide these for every table.
 - An exactly-once job restores the state of a `sink.version=V1` sink that still holds rows. Those rows were serialized
-  without their null columns, which this mode would keep. Restore the state without this mode first, let the job write
-  records, which loads those rows too, and stop it with a savepoint. That savepoint still holds the rows, so then start
-  the job with this mode and without the state of the sink.
+  without their null columns, which this mode would keep, so such a job has to run without this mode.
 
 For Flink SQL and for a DataStream job with a `StarRocksSinkRowBuilder`, the connector writes a null as an explicit
 `null`, and a delete as its primary key and `__op` only. For a DataStream job that writes JSON strings or uses its own

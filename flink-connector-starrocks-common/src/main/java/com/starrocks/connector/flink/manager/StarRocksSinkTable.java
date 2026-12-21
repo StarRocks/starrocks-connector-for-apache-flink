@@ -244,6 +244,13 @@ public class StarRocksSinkTable {
                         + "but the Flink column '" + field + "' is '" + columnName + "' in " + database + "." + table
                         + ". Rename the Flink column to match.");
             }
+            // The server skips a JSON key that is neither a column nor a source field of the columns header. A key
+            // column cannot be such a source field, because no mapping may compute the key.
+            if (columnName == null && (!sinkOptions.hasColumnMappingProperty() || keys.contains(field))) {
+                throw new IllegalArgumentException("Flexible partial update cannot write the Flink column '" + field
+                        + "', because " + database + "." + table + " has no column of exactly that name. Rename the "
+                        + "Flink column to match the table.");
+            }
             // These types only take a value through a function in a columns mapping. Unless a mapping computes
             // the column, the server rejects every row that carries its key.
             String columnType = columnTypes.get(field);

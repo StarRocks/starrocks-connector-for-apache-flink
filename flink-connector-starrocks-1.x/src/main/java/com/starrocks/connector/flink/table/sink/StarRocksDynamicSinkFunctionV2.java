@@ -378,11 +378,9 @@ public class StarRocksDynamicSinkFunctionV2<T> extends StarRocksDynamicSinkFunct
                 // which this mode would keep instead of writing NULL.
                 throw new IllegalStateException("The restored state holds " + legacyRows + " rows that a V1 sink "
                         + "buffered without flexible partial update. They leave out their null columns, which "
-                        + "flexible partial update would keep instead of setting to NULL. Restore this state without '"
+                        + "flexible partial update would keep instead of setting to NULL. Remove '"
                         + StarRocksSinkOptions.SINK_PROPERTIES_PREFIX + StarRocksSinkOptions.PARTIAL_UPDATE_MODE_KEY
-                        + "=" + StarRocksSinkOptions.FLEXIBLE_ROW_MODE + "' first, let the job write records, which "
-                        + "loads these rows too, and stop it with a savepoint. That savepoint still holds these rows, "
-                        + "so then start the job with the mode and without the state of this sink.");
+                        + "=" + StarRocksSinkOptions.FLEXIBLE_ROW_MODE + "' to restore this state.");
             }
         }
     }
