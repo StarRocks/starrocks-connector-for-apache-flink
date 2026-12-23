@@ -71,6 +71,11 @@ the repo's `build.sh`/`deploy.sh` with strict per-step verification before the i
 See [`references/release-guide.md`](.claude/skills/flink-connector-release/references/release-guide.md)
 for the full procedure and background.
 
+## Contributing
+
+Contributions are welcome. Please see [CONTRIBUTING.md](CONTRIBUTING.md), including the
+Contributor License Agreement (CLA), before opening your first pull request.
+
 ## LICENSE
 
 The connector is under the [Apache License 2.0](LICENSE).
