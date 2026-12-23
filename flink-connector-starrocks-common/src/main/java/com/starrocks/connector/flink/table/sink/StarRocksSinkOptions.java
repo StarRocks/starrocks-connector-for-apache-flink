@@ -20,6 +20,7 @@ import org.apache.flink.configuration.ConfigOptions;
 import org.apache.flink.configuration.Configuration;
 import org.apache.flink.configuration.ReadableConfig;
 import org.apache.flink.table.api.ValidationException;
+import org.apache.flink.table.api.config.ExecutionConfigOptions;
 import org.apache.flink.table.factories.FactoryUtil;
 import org.apache.flink.util.Preconditions;
 
@@ -39,9 +40,11 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.stream.Collectors;
 
 import static org.apache.http.protocol.HttpRequestExecutor.DEFAULT_WAIT_FOR_CONTINUE;
@@ -190,6 +193,32 @@ public class StarRocksSinkOptions implements Serializable {
                     "column the Flink schema does not declare is left off and the server applies its DEFAULT. " +
                     "Requires a Flink schema and sink.properties.format=json; cannot be combined with " +
                     "sink.properties.columns or sink.properties.jsonpaths.");
+    public static final ConfigOption<String> SINK_FLEXIBLE_PARTIAL_UPDATE_UNAVAILABLE_VALUE =
+            ConfigOptions.key("sink.flexible-partial-update.unavailable-value")
+            .stringType().noDefaultValue().withDescription("Only valid with " +
+                    "sink.properties.partial_update_mode=flexible_row. The value a CDC source emits for a column " +
+                    "it could not read, such as __debezium_unavailable_value for an unchanged PostgreSQL TOAST " +
+                    "column. A non primary key column holding exactly this value is left out of the row, so " +
+                    "StarRocks keeps the column's current value instead of storing the placeholder.");
+
+    /** What to do with an INSERT row that carries the unavailable value. */
+    public enum UnavailableValueOnInsert {
+        /** Write the row without the column, and report it in the log and a metric. */
+        LOG,
+        /** Fail the job. */
+        FAIL
+    }
+
+    public static final ConfigOption<UnavailableValueOnInsert> SINK_FLEXIBLE_PARTIAL_UPDATE_UNAVAILABLE_VALUE_ON_INSERT =
+            ConfigOptions.key("sink.flexible-partial-update.unavailable-value-on-insert")
+            .enumType(UnavailableValueOnInsert.class).defaultValue(UnavailableValueOnInsert.LOG)
+            .withDescription("What to do with an INSERT row that carries the unavailable value. Such a row is " +
+                    "either the first change of a key the job has not seen, which Flink SQL emits as an INSERT and " +
+                    "where leaving the column out is correct, or the new row of an UPDATE that changed the primary " +
+                    "key, where the column has no stored value and takes its default. 'log' writes the row " +
+                    "without the column, and reports it in a WARN log and the metric " +
+                    "totalUnavailableValueInsertRows. 'fail' fails the job, and only suits a job that starts from " +
+                    "a full snapshot and keeps every key in state.");
     public static final ConfigOption<Boolean> SINK_IGNORE_UPDATE_BEFORE = ConfigOptions.key("sink.ignore.update-before")
             .booleanType().defaultValue(true).withDescription("Whether to ignore update_before records. In general, update_before " +
                     "and update_after have the same primary key, and appear in pair, so we only need to write the update_after " +
@@ -258,6 +287,36 @@ public class StarRocksSinkOptions implements Serializable {
             "sink.json.columns-from-flink-schema=true needs a Flink schema, which this sink does not have. "
             + "Use the table API or a schema aware sink, or set " + SINK_PROPERTIES_PREFIX + COLUMNS_KEY
             + " explicitly.";
+    public static final String PARTIAL_UPDATE_KEY = "partial_update";
+    public static final String PARTIAL_UPDATE_MODE_KEY = "partial_update_mode";
+    /** The server matches this value case sensitively. Any other spelling is a plain partial update. */
+    public static final String FLEXIBLE_ROW_MODE = "flexible_row";
+    private static final String FLEXIBLE_ROW_OPTION =
+            SINK_PROPERTIES_PREFIX + PARTIAL_UPDATE_MODE_KEY + "=" + FLEXIBLE_ROW_MODE;
+    // The server refuses these headers in a flexible partial update, for the reason given. A columns
+    // header is allowed: it adds mappings and temporary source fields, and each row's JSON keys still
+    // decide which columns the row writes.
+    private static final Map<String, String> HEADERS_REFUSED_BY_FLEXIBLE_ROW = new LinkedHashMap<>();
+
+    static {
+        HEADERS_REFUSED_BY_FLEXIBLE_ROW.put("jsonpaths", "each column is read from the JSON key of its name, and a "
+                + "jsonpath cannot tell a key the row leaves out from a null");
+        HEADERS_REFUSED_BY_FLEXIBLE_ROW.put("where", "the filter runs before the current values are read, so a row "
+                + "that leaves out a column it names would lose its update");
+        HEADERS_REFUSED_BY_FLEXIBLE_ROW.put("merge_condition", "the server has no conditional update for rows that "
+                + "write different columns");
+    }
+
+    // The headers that the checks of a flexible partial update judge. The checks look only at the sink's own
+    // properties, so the properties registered for one table must not set them.
+    private static final Set<String> HEADERS_CHECKED_ONLY_ON_THE_SINK =
+            new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+
+    static {
+        HEADERS_CHECKED_ONLY_ON_THE_SINK.addAll(HEADERS_REFUSED_BY_FLEXIBLE_ROW.keySet());
+        HEADERS_CHECKED_ONLY_ON_THE_SINK.addAll(Arrays.asList(PARTIAL_UPDATE_KEY, PARTIAL_UPDATE_MODE_KEY,
+                FORMAT_KEY, COLUMNS_KEY, LoadParameters.ENABLE_MERGE_COMMIT));
+    }
 
     private final ReadableConfig tableOptions;
     private final Map<String, String> streamLoadProps = new HashMap<>();
@@ -304,7 +363,83 @@ public class StarRocksSinkOptions implements Serializable {
         validateParamsRange();
         validateMergeCommit();
         validateMultiTableTransaction();
+        validateFlexiblePartialUpdate();
         validateColumnsSource();
+    }
+
+    /**
+     * Refuses a flexible partial update the server could not run as one. These settings either fail
+     * every load, or worse, turn it into a plain partial update, which overwrites the columns a row
+     * leaves out with NULL.
+     */
+    private void validateFlexiblePartialUpdate() {
+        if (tableOptions.getOptional(SINK_FLEXIBLE_PARTIAL_UPDATE_UNAVAILABLE_VALUE_ON_INSERT).isPresent()
+                && !tableOptions.getOptional(SINK_FLEXIBLE_PARTIAL_UPDATE_UNAVAILABLE_VALUE).isPresent()) {
+            throw new ValidationException("'" + SINK_FLEXIBLE_PARTIAL_UPDATE_UNAVAILABLE_VALUE_ON_INSERT.key()
+                    + "' only applies with '" + SINK_FLEXIBLE_PARTIAL_UPDATE_UNAVAILABLE_VALUE.key()
+                    + "'. Set that option or remove this one.");
+        }
+        String mode = streamLoadProps.get(PARTIAL_UPDATE_MODE_KEY);
+        if (!FLEXIBLE_ROW_MODE.equals(mode)) {
+            if (mode != null && FLEXIBLE_ROW_MODE.equalsIgnoreCase(mode.trim())) {
+                throw new ValidationException("'" + SINK_PROPERTIES_PREFIX + PARTIAL_UPDATE_MODE_KEY + "' must be "
+                        + "exactly '" + FLEXIBLE_ROW_MODE + "', which is case sensitive, but it is '" + mode + "'. The "
+                        + "server would run a plain partial update and write NULL to the columns a row leaves out.");
+            }
+            if (tableOptions.getOptional(SINK_FLEXIBLE_PARTIAL_UPDATE_UNAVAILABLE_VALUE).isPresent()) {
+                throw new ValidationException("'" + SINK_FLEXIBLE_PARTIAL_UPDATE_UNAVAILABLE_VALUE.key()
+                        + "' only applies to '" + FLEXIBLE_ROW_OPTION + "'. Without it the placeholder would be "
+                        + "stored as the column value. Set that property or remove this option.");
+            }
+            return;
+        }
+        if (getStreamLoadFormat() != StreamLoadFormat.JSON) {
+            throw flexibleRowError("needs '" + SINK_PROPERTIES_PREFIX + FORMAT_KEY + "=json', because a row "
+                    + "tells which columns it updates by the keys of its JSON object.");
+        }
+        if (!"true".equalsIgnoreCase(streamLoadProps.get(PARTIAL_UPDATE_KEY))) {
+            throw flexibleRowError("needs '" + SINK_PROPERTIES_PREFIX + PARTIAL_UPDATE_KEY + "=true'.");
+        }
+        // A transaction stream load without channels, which the sdk uses for exactly-once and for
+        // at-least-once by default, can run a flexible partial update. A multi-table transaction and merge
+        // commit cannot: the server plans their loads for several nodes under one transaction.
+        if (tableOptions.get(SINK_MULTI_TABLE_TXN_ENABLED)) {
+            throw flexibleRowError("does not support multi-table transactions, which the server cannot run as a "
+                    + "flexible partial update. Remove '" + SINK_MULTI_TABLE_TXN_ENABLED.key() + "'.");
+        }
+        if ("true".equalsIgnoreCase(streamLoadProps.get(LoadParameters.ENABLE_MERGE_COMMIT))) {
+            throw flexibleRowError("does not support merge commit, which the server cannot run as a flexible "
+                    + "partial update. Remove '" + SINK_PROPERTIES_PREFIX + LoadParameters.ENABLE_MERGE_COMMIT + "'.");
+        }
+        // The module's SinkFunctionFactory owns the version names; the Flink 2.x one has no V1 at all.
+        if ("V1".equalsIgnoreCase(tableOptions.get(SINK_VERSION).trim())) {
+            throw flexibleRowError("is not supported by sink.version V1, whose rows always carry every column. "
+                    + "Set '" + SINK_VERSION.key() + "' to V2 or AUTO.");
+        }
+        for (Map.Entry<String, String> header : HEADERS_REFUSED_BY_FLEXIBLE_ROW.entrySet()) {
+            if (streamLoadProps.containsKey(header.getKey())) {
+                throw flexibleRowError("cannot be combined with '" + SINK_PROPERTIES_PREFIX + header.getKey()
+                        + "': " + header.getValue() + ". Remove it.");
+            }
+        }
+        if (columnsFromFlinkSchema) {
+            throw flexibleRowError("cannot be combined with '" + SINK_JSON_COLUMNS_FROM_FLINK_SCHEMA.key() + "=true', "
+                    + "which picks the columns a load writes from the Flink schema, while here the JSON keys of each "
+                    + "row pick them. Remove it.");
+        }
+        if (!tableOptions.get(SINK_IGNORE_UPDATE_BEFORE)) {
+            throw flexibleRowError("needs '" + SINK_IGNORE_UPDATE_BEFORE.key() + "=true'. An UPDATE_BEFORE is written "
+                    + "as a delete, and if its UPDATE_AFTER lands in a later flush it inserts a new row, whose "
+                    + "unsent columns take their defaults instead of keeping their values.");
+        }
+        if (tableOptions.getOptional(SINK_FLEXIBLE_PARTIAL_UPDATE_UNAVAILABLE_VALUE).map(String::isEmpty).orElse(false)) {
+            throw new ValidationException("'" + SINK_FLEXIBLE_PARTIAL_UPDATE_UNAVAILABLE_VALUE.key() + "' must not be "
+                    + "empty, or every empty string would be treated as an unavailable value.");
+        }
+    }
+
+    private static ValidationException flexibleRowError(String reason) {
+        return new ValidationException("'" + FLEXIBLE_ROW_OPTION + "' " + reason);
     }
 
     private void validateColumnsSource() {
@@ -454,6 +589,129 @@ public class StarRocksSinkOptions implements Serializable {
 
     public boolean getSinkAtLeastOnceUseTransactionStreamLoad() {
         return tableOptions.get(SINK_AT_LEAST_ONCE_USE_TRANSACTION_LOAD);
+    }
+
+    /** Whether each row updates only the columns it carries, leaving the others at their current value. */
+    public boolean isFlexiblePartialUpdate() {
+        return FLEXIBLE_ROW_MODE.equals(streamLoadProps.get(PARTIAL_UPDATE_MODE_KEY));
+    }
+
+    /** The value that marks a column the CDC source could not read, or null when none is configured. */
+    @Nullable
+    public String getFlexiblePartialUpdateUnavailableValue() {
+        return tableOptions.getOptional(SINK_FLEXIBLE_PARTIAL_UPDATE_UNAVAILABLE_VALUE).orElse(null);
+    }
+
+    public UnavailableValueOnInsert getFlexiblePartialUpdateUnavailableValueOnInsert() {
+        return tableOptions.get(SINK_FLEXIBLE_PARTIAL_UPDATE_UNAVAILABLE_VALUE_ON_INSERT);
+    }
+
+    /**
+     * Refuses the unavailable value on a sink that does not build its rows: one that writes JSON strings
+     * or uses the caller's RecordSerializationSchema. Such a sink sends every key it is given, so the
+     * placeholder would be stored as the column value.
+     */
+    public void checkUnavailableValueNeedsRowBuilder() {
+        if (getFlexiblePartialUpdateUnavailableValue() != null) {
+            throw new ValidationException("'" + SINK_FLEXIBLE_PARTIAL_UPDATE_UNAVAILABLE_VALUE.key() + "' only works "
+                    + "when the sink builds the JSON rows from a Flink schema: the table API, or a sink created with a "
+                    + "schema and a row transformer. This sink writes the rows it is given unchanged, so the "
+                    + "placeholder would be stored as the column value. Leave such keys out of the rows and remove "
+                    + "this option.");
+        }
+    }
+
+    /**
+     * Refuses flexible partial update on the V1 sink, whose rows always carry every column, so a placeholder
+     * would be stored as the column value. The validation refuses 'sink.version=V1'; this also covers a V1
+     * sink created directly, or picked by AUTO for exactly-once on a StarRocks without transaction stream load.
+     */
+    public void checkNotOnV1Sink() {
+        if (isFlexiblePartialUpdate()) {
+            throw flexibleRowError("is not supported by the V1 sink, whose rows always carry every column. Set '"
+                    + SINK_VERSION.key() + "' to V2, and create a DataStream sink with StarRocksSink rather than as "
+                    + "a StarRocksDynamicSinkFunction.");
+        }
+    }
+
+    /**
+     * Refuses mini-batch together with the unavailable value. Mini-batch makes ChangelogNormalize keep only
+     * the last change of a key in each batch, so a TOAST value that an earlier change wrote is lost when the
+     * last change holds the unavailable value.
+     */
+    public void checkNoMiniBatchWithUnavailableValue(ReadableConfig sessionConfig) {
+        if (isFlexiblePartialUpdate()
+                && getFlexiblePartialUpdateUnavailableValue() != null
+                && sessionConfig.get(ExecutionConfigOptions.TABLE_EXEC_MINIBATCH_ENABLED)) {
+            throw new ValidationException("'" + SINK_FLEXIBLE_PARTIAL_UPDATE_UNAVAILABLE_VALUE.key()
+                    + "' cannot be used with '" + ExecutionConfigOptions.TABLE_EXEC_MINIBATCH_ENABLED.key()
+                    + "=true'. Mini-batch keeps only the last change of a key in each batch, so a change to a TOAST "
+                    + "column is lost when a later change of the same row holds the unavailable value. "
+                    + "Disable mini-batch for this job.");
+        }
+    }
+
+    /**
+     * The columns that a Stream Load columns header computes with a mapping, such as h for
+     * {@code h=hll_hash(k)}, compared case insensitively like the server compares column names. A comma
+     * or '=' inside parentheses or quotes belongs to the expression. A header with an SQL comment is
+     * refused: the server skips the comment, which can hide a comma or a mapping from this parser.
+     */
+    public static Set<String> columnsMappingTargets(@Nullable String columnsHeader) {
+        Set<String> targets = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+        if (columnsHeader == null) {
+            return targets;
+        }
+        int depth = 0;
+        char quote = 0;
+        int itemStart = 0;
+        int assign = -1;
+        for (int i = 0; i < columnsHeader.length(); i++) {
+            char c = columnsHeader.charAt(i);
+            if (quote != 0) {
+                if (c == '\\' && quote != '`') {
+                    i++;
+                } else if (c == quote) {
+                    // A doubled quote escapes it: the second one opens the quote again.
+                    quote = 0;
+                }
+                continue;
+            }
+            if (columnsHeader.startsWith("--", i) || columnsHeader.startsWith("/*", i)) {
+                throw new IllegalArgumentException("The columns header '" + columnsHeader + "' has an SQL comment. "
+                        + "Flexible partial update reads the header to refuse the mappings it cannot run, and does "
+                        + "not skip comments as the server does. Remove the comment.");
+            }
+            if (c == '\'' || c == '"' || c == '`') {
+                quote = c;
+            } else if (c == '(') {
+                depth++;
+            } else if (c == ')') {
+                depth--;
+            } else if (c == '=' && depth == 0 && assign < 0) {
+                assign = i;
+            } else if (c == ',' && depth == 0) {
+                addMappingTarget(columnsHeader, itemStart, assign, targets);
+                itemStart = i + 1;
+                assign = -1;
+            }
+        }
+        addMappingTarget(columnsHeader, itemStart, assign, targets);
+        return targets;
+    }
+
+    private static void addMappingTarget(String header, int itemStart, int assign, Set<String> targets) {
+        if (assign < 0) {
+            return;
+        }
+        String name = header.substring(itemStart, assign).trim();
+        if (name.length() >= 2 && name.startsWith("`") && name.endsWith("`")) {
+            // The server's parser drops every backtick of a quoted name, a doubled one included.
+            name = name.replace("`", "");
+        }
+        if (!name.isEmpty()) {
+            targets.add(name);
+        }
     }
 
     public boolean isMultiTableTransactionEnabled() {
@@ -850,6 +1108,38 @@ public class StarRocksSinkOptions implements Serializable {
         return value != null ? value : lookupIgnoreCase(tableProperties.getCommonProperties(), header);
     }
 
+    /**
+     * The global validation runs before addTableProperties, so it never saw these overrides. The sdk sends
+     * an override's headers over the sink's, so one could turn this table back into a plain partial update,
+     * or enable flexible partial update without the checks that keep it safe.
+     */
+    private void checkTableOverrideForFlexibleRow(StreamLoadTableProperties tableProperties) {
+        String table = tableProperties.getDatabase() + "." + tableProperties.getTable();
+        boolean flexible = isFlexiblePartialUpdate();
+        // Both maps are searched by name, whatever the case. Which value a load sends also depends on merge commit
+        // and on the table that the sdk binds the override to, so the checks do not try to work it out.
+        for (Map<String, String> headers
+                : Arrays.asList(tableProperties.getProperties(), tableProperties.getCommonProperties())) {
+            for (Map.Entry<String, String> header : headers.entrySet()) {
+                if (flexible && HEADERS_CHECKED_ONLY_ON_THE_SINK.contains(header.getKey())) {
+                    throw flexibleRowError("checks '" + header.getKey() + "' only in the sink's own properties, but "
+                            + "the properties registered for " + table + " set it. Remove it from them.");
+                }
+                String value = header.getValue();
+                if (PARTIAL_UPDATE_MODE_KEY.equalsIgnoreCase(header.getKey())
+                        && value != null && FLEXIBLE_ROW_MODE.equalsIgnoreCase(value.trim())) {
+                    throw new ValidationException("The properties registered for " + table + " set '"
+                            + PARTIAL_UPDATE_MODE_KEY + "=" + value + "'. Enable it with '" + FLEXIBLE_ROW_OPTION
+                            + "' on the sink instead, so that the options it depends on are checked.");
+                }
+            }
+        }
+        if (flexible && !(tableProperties.getDataFormat() instanceof StreamLoadDataFormat.JSONFormat)) {
+            throw flexibleRowError("needs the json format, but the properties registered for " + table
+                    + " set another one.");
+        }
+    }
+
     private static String lookupIgnoreCase(Map<String, String> properties, String header) {
         if (properties == null) {
             return null;
@@ -865,6 +1155,9 @@ public class StarRocksSinkOptions implements Serializable {
     public StreamLoadProperties getProperties(@Nullable StarRocksSinkTable table) {
         StarRocksSinkTable sinkTable = table;
         if (sinkTable == null) {
+            // Without a sink table nothing builds the rows from a schema, so nothing removes the placeholder.
+            // This covers a sink created directly, not only through SinkFunctionFactory.
+            checkUnavailableValueNeedsRowBuilder();
             sinkTable = StarRocksSinkTable.builder()
                     .sinkOptions(this)
                     .build();
@@ -896,7 +1189,8 @@ public class StarRocksSinkOptions implements Serializable {
         }
         if (hasColumnMappingProperty()) {
             defaultTablePropertiesBuilder.columns(streamLoadProps.get(COLUMNS_KEY));
-        } else if (getTableSchemaFieldNames() != null) {
+        } else if (getTableSchemaFieldNames() != null && !isFlexiblePartialUpdate()) {
+            // A flexible partial update sends no header: the columns of each row are the keys of its JSON.
             // Today no header is sent for csv when the schemas are aligned, and none for json except
             // a primary key table on StarRocks 1.x. sink.json.columns-from-flink-schema overrides that so the
             // Flink schema decides which columns the load supplies.
@@ -970,6 +1264,7 @@ public class StarRocksSinkOptions implements Serializable {
         builder.addHeaders(streamLoadProperties)
                 .defaultTableProperties(defaultTablePropertiesBuilder.build());
         for (StreamLoadTableProperties tableProperties : tablePropertiesList) {
+            checkTableOverrideForFlexibleRow(tableProperties);
             builder.addTableProperties(withDerivedColumns(tableProperties, derivedColumns));
         }
 

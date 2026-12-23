@@ -21,6 +21,7 @@ package com.starrocks.connector.flink.table.sink;
 import org.apache.flink.table.catalog.ResolvedSchema;
 
 import com.starrocks.connector.flink.manager.StarRocksSinkTable;
+import com.starrocks.connector.flink.row.sink.FlexibleRowProjection;
 import com.starrocks.connector.flink.row.sink.StarRocksIRowTransformer;
 import com.starrocks.connector.flink.row.sink.StarRocksISerializer;
 import com.starrocks.connector.flink.row.sink.StarRocksSerializerFactory;
@@ -107,6 +108,9 @@ public class SinkFunctionFactory {
         StarRocksISerializer serializer = StarRocksSerializerFactory.createSerializer(sinkOptions, schema.getColumnNames().toArray(new String[0]));
         rowTransformer.setStarRocksColumns(sinkTable.getFieldMapping());
         rowTransformer.setTableSchema(schema);
+        if (sinkOptions.isFlexiblePartialUpdate()) {
+            rowTransformer.setFlexibleRowProjection(FlexibleRowProjection.create(sinkOptions, schema));
+        }
         RowDataSerializationSchema<T> serializationSchema = new RowDataSerializationSchema<>(
                 sinkOptions.getDatabaseName(),
                 sinkOptions.getTableName(),
@@ -120,6 +124,7 @@ public class SinkFunctionFactory {
 
     public static <T> StarRocksSink<T> createSink(
             StarRocksSinkOptions sinkOptions, RecordSerializationSchema<T> serializationSchema) {
+        sinkOptions.checkUnavailableValueNeedsRowBuilder();
         getSinkVersion(sinkOptions);
         detectStarRocksFeature(sinkOptions);
         checkExactlyOnceSupported(sinkOptions);
@@ -128,6 +133,7 @@ public class SinkFunctionFactory {
     }
 
     public static StarRocksSink<String> createSink(StarRocksSinkOptions sinkOptions) {
+        sinkOptions.checkUnavailableValueNeedsRowBuilder();
         getSinkVersion(sinkOptions);
         detectStarRocksFeature(sinkOptions);
         checkExactlyOnceSupported(sinkOptions);

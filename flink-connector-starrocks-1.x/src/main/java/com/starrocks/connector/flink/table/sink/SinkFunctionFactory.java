@@ -19,9 +19,11 @@
 package com.starrocks.connector.flink.table.sink;
 
 import org.apache.flink.table.api.TableSchema;
+import org.apache.flink.table.catalog.ResolvedSchema;
 import org.apache.flink.table.data.RowData;
 
 import com.starrocks.connector.flink.manager.StarRocksSinkTable;
+import com.starrocks.connector.flink.row.sink.FlexibleRowProjection;
 import com.starrocks.connector.flink.row.sink.StarRocksIRowTransformer;
 import com.starrocks.connector.flink.row.sink.StarRocksISerializer;
 import com.starrocks.connector.flink.row.sink.StarRocksSerializerFactory;
@@ -112,6 +114,7 @@ public class SinkFunctionFactory {
     }
 
     public static <T> StarRocksDynamicSinkFunctionBase<T> createSinkFunction(StarRocksSinkOptions sinkOptions) {
+        sinkOptions.checkUnavailableValueNeedsRowBuilder();
         detectStarRocksFeature(sinkOptions);
         SinkVersion sinkVersion = getSinkVersion(sinkOptions);
         switch (sinkVersion) {
@@ -132,12 +135,16 @@ public class SinkFunctionFactory {
             StarRocksSinkTable sinkTable = StarRocksSinkTable.builder()
                     .sinkOptions(sinkOptions)
                     .build();
-            sinkTable.validateTableStructure(sinkOptions, TableSchemaConverter.toResolvedSchema(schema));
+            ResolvedSchema resolvedSchema = TableSchemaConverter.toResolvedSchema(schema);
+            sinkTable.validateTableStructure(sinkOptions, resolvedSchema);
             // StarRocksJsonSerializer depends on SinkOptions#supportUpsertDelete which is decided in
             // StarRocksSinkTable#validateTableStructure, so create serializer after validating table structure
             StarRocksISerializer serializer = StarRocksSerializerFactory.createSerializer(sinkOptions, schema.getFieldNames());
             rowTransformer.setStarRocksColumns(sinkTable.getFieldMapping());
             rowTransformer.setTableSchema(schema);
+            if (sinkOptions.isFlexiblePartialUpdate()) {
+                rowTransformer.setFlexibleRowProjection(FlexibleRowProjection.create(sinkOptions, resolvedSchema));
+            }
             RowDataSerializationSchema serializationSchema = new RowDataSerializationSchema(
                     sinkOptions.getDatabaseName(),
                     sinkOptions.getTableName(),
@@ -153,6 +160,7 @@ public class SinkFunctionFactory {
 
     public static <T> StarRocksSink<T> createSink(
             StarRocksSinkOptions sinkOptions, RecordSerializationSchema<T> serializationSchema) {
+        sinkOptions.checkUnavailableValueNeedsRowBuilder();
         detectStarRocksFeature(sinkOptions);
         SinkVersion sinkVersion = getSinkVersion(sinkOptions);
         if (sinkVersion == SinkVersion.V2) {

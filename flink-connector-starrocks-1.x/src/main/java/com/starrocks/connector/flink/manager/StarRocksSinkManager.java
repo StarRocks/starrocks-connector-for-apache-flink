@@ -133,6 +133,7 @@ public class StarRocksSinkManager implements Serializable {
 
 
     protected void init(TableSchema schema) {
+        sinkOptions.checkNotOnV1Sink();
         validateTableStructure(schema);
         String version = starrocksQueryVisitor.getStarRocksVersion();
         this.starrocksStreamLoadVisitor = new StarRocksStreamLoadVisitor(

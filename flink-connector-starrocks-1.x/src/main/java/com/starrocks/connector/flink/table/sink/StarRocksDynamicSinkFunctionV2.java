@@ -30,6 +30,7 @@ import org.apache.flink.runtime.state.FunctionInitializationContext;
 import org.apache.flink.runtime.state.FunctionSnapshotContext;
 import org.apache.flink.streaming.api.operators.util.SimpleVersionedListState;
 import org.apache.flink.table.api.TableSchema;
+import org.apache.flink.table.catalog.ResolvedSchema;
 import org.apache.flink.table.data.RowData;
 import org.apache.flink.types.RowKind;
 
@@ -37,6 +38,7 @@ import com.google.common.base.Strings;
 import com.starrocks.connector.flink.manager.StarRocksSinkBufferEntity;
 import com.starrocks.connector.flink.manager.StarRocksSinkTable;
 import com.starrocks.connector.flink.manager.StarRocksStreamLoadListener;
+import com.starrocks.connector.flink.row.sink.FlexibleRowProjection;
 import com.starrocks.connector.flink.row.sink.StarRocksIRowTransformer;
 import com.starrocks.connector.flink.row.sink.StarRocksISerializer;
 import com.starrocks.connector.flink.row.sink.StarRocksSerializerFactory;
@@ -102,12 +104,16 @@ public class StarRocksDynamicSinkFunctionV2<T> extends StarRocksDynamicSinkFunct
         StarRocksSinkTable sinkTable = StarRocksSinkTable.builder()
                 .sinkOptions(sinkOptions)
                 .build();
-        sinkTable.validateTableStructure(sinkOptions, TableSchemaConverter.toResolvedSchema(schema));
+        ResolvedSchema resolvedSchema = TableSchemaConverter.toResolvedSchema(schema);
+        sinkTable.validateTableStructure(sinkOptions, resolvedSchema);
         // StarRocksJsonSerializer depends on SinkOptions#supportUpsertDelete which is decided in
         // StarRocksSinkTable#validateTableStructure, so create serializer after validating table structure
         this.serializer = StarRocksSerializerFactory.createSerializer(sinkOptions, schema.getFieldNames());
         rowTransformer.setStarRocksColumns(sinkTable.getFieldMapping());
         rowTransformer.setTableSchema(schema);
+        if (sinkOptions.isFlexiblePartialUpdate()) {
+            rowTransformer.setFlexibleRowProjection(FlexibleRowProjection.create(sinkOptions, resolvedSchema));
+        }
         this.sinkManager = new StreamLoadManagerV2(sinkOptions.getProperties(sinkTable),
                 sinkOptions.getSemantic() == StarRocksSinkSemantic.AT_LEAST_ONCE);
     }
@@ -235,6 +241,7 @@ public class StarRocksDynamicSinkFunctionV2<T> extends StarRocksDynamicSinkFunct
         if (rowTransformer != null) {
             rowTransformer.setRuntimeContext(getRuntimeContext());
             rowTransformer.setFastJsonWrapper(getOrCreateJsonWrapper());
+            rowTransformer.setMetricGroup(getRuntimeContext().getMetricGroup());
         }
 
         if (sinkOptions.getSemantic() == StarRocksSinkSemantic.EXACTLY_ONCE) {
@@ -365,6 +372,16 @@ public class StarRocksDynamicSinkFunctionV2<T> extends StarRocksDynamicSinkFunct
                 legacyData.addAll(entry.values());
             }
             log.info("There are {} items from legacy state", legacyData.size());
+            long legacyRows = legacyData.stream().mapToLong(entity -> entity.getBuffer().size()).sum();
+            if (legacyRows > 0 && sinkOptions.isFlexiblePartialUpdate()) {
+                // These rows are replayed as they were serialized, and that serializer left out the null columns,
+                // which this mode would keep instead of writing NULL.
+                throw new IllegalStateException("The restored state holds " + legacyRows + " rows that a V1 sink "
+                        + "buffered without flexible partial update. They leave out their null columns, which "
+                        + "flexible partial update would keep instead of setting to NULL. Remove '"
+                        + StarRocksSinkOptions.SINK_PROPERTIES_PREFIX + StarRocksSinkOptions.PARTIAL_UPDATE_MODE_KEY
+                        + "=" + StarRocksSinkOptions.FLEXIBLE_ROW_MODE + "' to restore this state.");
+            }
         }
     }
 

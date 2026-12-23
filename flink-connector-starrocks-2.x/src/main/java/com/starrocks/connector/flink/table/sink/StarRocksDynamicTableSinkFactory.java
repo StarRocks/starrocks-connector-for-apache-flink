@@ -40,6 +40,7 @@ public class StarRocksDynamicTableSinkFactory implements DynamicTableSinkFactory
         ReadableConfig options = helper.getOptions();
         // validate some special properties
         StarRocksSinkOptions sinkOptions = new StarRocksSinkOptions(options, context.getCatalogTable().getOptions());
+        sinkOptions.checkNoMiniBatchWithUnavailableValue(context.getConfiguration());
         ResolvedSchema physicalSchema = StarRocksUtils.toPhysicalSchema(context.getCatalogTable().getResolvedSchema());
         return new StarRocksDynamicTableSink(sinkOptions, physicalSchema);
     }
@@ -66,6 +67,8 @@ public class StarRocksDynamicTableSinkFactory implements DynamicTableSinkFactory
         Set<ConfigOption<?>> optionalOptions = new HashSet<>();
         optionalOptions.add(StarRocksSinkOptions.SINK_VERSION);
         optionalOptions.add(StarRocksSinkOptions.SINK_JSON_COLUMNS_FROM_FLINK_SCHEMA);
+        optionalOptions.add(StarRocksSinkOptions.SINK_FLEXIBLE_PARTIAL_UPDATE_UNAVAILABLE_VALUE);
+        optionalOptions.add(StarRocksSinkOptions.SINK_FLEXIBLE_PARTIAL_UPDATE_UNAVAILABLE_VALUE_ON_INSERT);
         optionalOptions.add(StarRocksSinkOptions.SINK_BATCH_MAX_SIZE);
         optionalOptions.add(StarRocksSinkOptions.SINK_BATCH_MAX_ROWS);
         optionalOptions.add(StarRocksSinkOptions.SINK_BATCH_FLUSH_INTERVAL);

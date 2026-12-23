@@ -23,6 +23,8 @@ package com.starrocks.connector.flink.manager;
 import com.google.common.collect.Ordering;
 import com.starrocks.connector.flink.connection.StarRocksJdbcConnectionOptions;
 import com.starrocks.connector.flink.connection.StarRocksJdbcConnectionProvider;
+import com.starrocks.connector.flink.row.sink.FlexibleRowProjection;
+import com.starrocks.connector.flink.row.sink.StarRocksSinkOP;
 import com.starrocks.connector.flink.table.StarRocksDataType;
 import com.starrocks.connector.flink.table.sink.StarRocksSinkOptions;
 import org.apache.flink.table.catalog.Column;
@@ -32,10 +34,16 @@ import org.apache.flink.table.types.logical.LogicalTypeRoot;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
 public class StarRocksSinkTable {
 
     private final String database;
@@ -120,6 +128,10 @@ public class StarRocksSinkTable {
             sinkOptions.enableUpsertDelete();
         }
 
+        if (sinkOptions.isFlexiblePartialUpdate()) {
+            validateForFlexiblePartialUpdate(sinkOptions, flinkSchema, rows);
+        }
+
         if (sinkOptions.hasColumnMappingProperty()) {
             return;
         }
@@ -170,6 +182,92 @@ public class StarRocksSinkTable {
         }
     }
 
+    private void validateForFlexiblePartialUpdate(StarRocksSinkOptions sinkOptions, ResolvedSchema flinkSchema,
+                                                  List<Map<String, Object>> columns) {
+        // The server matches column names with this comparator. Lower-casing the names first would not match the
+        // same ones: the result depends on the locale, and can be longer than the name.
+        Set<String> primaryKeys = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+        Map<String, String> columnNames = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+        Map<String, String> columnTypes = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+        for (Map<String, Object> column : columns) {
+            String name = column.get("COLUMN_NAME").toString();
+            columnNames.put(name, name);
+            columnTypes.put(name, column.get("DATA_TYPE").toString().toLowerCase(Locale.ROOT));
+            if ("PRI".equals(column.get("COLUMN_KEY").toString())) {
+                primaryKeys.add(name);
+            }
+        }
+        if (primaryKeys.isEmpty()) {
+            throw new IllegalArgumentException("Flexible partial update only supports primary key tables, but "
+                    + database + "." + table + " is not one.");
+        }
+        // The connector finds the key columns of a row by the names in the Flink primary key, spelled as the
+        // Flink columns are. Flink SQL checks that, but a schema built in a DataStream job may name a key column
+        // twice or in another case, and the connector would then leave a key column out of a delete row.
+        List<String> keys = flinkSchema.getPrimaryKey().map(UniqueConstraint::getColumns)
+                .orElse(Collections.emptyList());
+        if (new HashSet<>(keys).size() != keys.size() || !flinkSchema.getColumnNames().containsAll(keys)) {
+            throw new IllegalArgumentException("Flexible partial update needs the Flink primary key to name each key "
+                    + "column once, spelled as the Flink column is, but the primary key is " + keys
+                    + " and the Flink columns are " + flinkSchema.getColumnNames() + ".");
+        }
+        // A mapping in the columns header can compute a column that a JSON key cannot write.
+        Set<String> mappedColumns = StarRocksSinkOptions.columnsMappingTargets(
+                sinkOptions.getSinkStreamLoadProperties().get(StarRocksSinkOptions.COLUMNS_KEY));
+        String columnsOption =
+                "'" + StarRocksSinkOptions.SINK_PROPERTIES_PREFIX + StarRocksSinkOptions.COLUMNS_KEY + "'";
+        // A delete row carries only the primary key, so a mapping that computes a key column may lack the other
+        // fields it reads. The server would then compute another key, and the delete would miss the row or fail.
+        for (String mapped : mappedColumns) {
+            if (primaryKeys.contains(mapped)) {
+                throw new IllegalArgumentException("Flexible partial update cannot compute the primary key column '"
+                        + mapped + "' of " + database + "." + table + " with a mapping in " + columnsOption
+                        + ". The connector writes a delete as its primary key columns only, so the mapping would not "
+                        + "get the other fields it may read, and the delete would miss the row or fail the load. "
+                        + "Compute the key in the Flink query instead.");
+            }
+        }
+        // The server computes a mapping of __op with NULL for the fields a row leaves out, so the operation of a
+        // delete, which carries only the primary key, or of an update that leaves a TOAST column out could flip.
+        if (mappedColumns.contains(StarRocksSinkOP.COLUMN_KEY)) {
+            throw new IllegalArgumentException("Flexible partial update cannot compute '" + StarRocksSinkOP.COLUMN_KEY
+                    + "' with a mapping in " + columnsOption + ". The server computes the mapping with NULL for every "
+                    + "field a row leaves out, and a delete row carries only its primary key, so a delete could turn "
+                    + "into an upsert. Remove the mapping.");
+        }
+        // The server matches the keys of a JSON row to column names case sensitively, and treats a key
+        // it does not recognize as absent. A differently cased Flink column would silently not be updated.
+        for (String field : flinkSchema.getColumnNames()) {
+            String columnName = columnNames.get(field);
+            if (columnName != null && !columnName.equals(field)) {
+                throw new IllegalArgumentException("Flexible partial update matches column names case sensitively, "
+                        + "but the Flink column '" + field + "' is '" + columnName + "' in " + database + "." + table
+                        + ". Rename the Flink column to match.");
+            }
+            // The server skips a JSON key that is neither a column nor a source field of the columns header. A key
+            // column cannot be such a source field, because no mapping may compute the key.
+            if (columnName == null && (!sinkOptions.hasColumnMappingProperty() || keys.contains(field))) {
+                throw new IllegalArgumentException("Flexible partial update cannot write the Flink column '" + field
+                        + "', because " + database + "." + table + " has no column of exactly that name. Rename the "
+                        + "Flink column to match the table.");
+            }
+            // These types only take a value through a function in a columns mapping. Unless a mapping computes
+            // the column, the server rejects every row that carries its key.
+            String columnType = columnTypes.get(field);
+            if (TYPES_FLEXIBLE_ROW_CANNOT_WRITE.contains(columnType) && !mappedColumns.contains(field)) {
+                throw new IllegalArgumentException("Flexible partial update cannot write the "
+                        + columnType + " column '" + field + "' of " + database + "." + table
+                        + " from a JSON key, and the server rejects every row that carries it. Remove it from the "
+                        + "Flink table, and it keeps its current value, or compute it with a mapping in "
+                        + columnsOption + ", such as " + field + "=" + MAPPING_FUNCTIONS.get(columnType)
+                        + "(<source field>).");
+            }
+        }
+        if (sinkOptions.getFlexiblePartialUpdateUnavailableValue() != null) {
+            FlexibleRowProjection.checkColumnTypes(flinkSchema);
+        }
+    }
+
     public static class Builder {
         private String database;
         private String table;
@@ -214,6 +312,17 @@ public class StarRocksSinkTable {
         public StarRocksSinkTable build() {
             return new StarRocksSinkTable(this);
         }
+    }
+
+    private static final Set<String> TYPES_FLEXIBLE_ROW_CANNOT_WRITE =
+            new HashSet<>(Arrays.asList("hll", "bitmap", "percentile"));
+    // The function that turns a source field into a value of each of those types.
+    private static final Map<String, String> MAPPING_FUNCTIONS = new HashMap<>();
+
+    static {
+        MAPPING_FUNCTIONS.put("hll", "hll_hash");
+        MAPPING_FUNCTIONS.put("bitmap", "to_bitmap");
+        MAPPING_FUNCTIONS.put("percentile", "percentile_hash");
     }
 
     private static final Map<String, List<LogicalTypeRoot>> typesMap = new HashMap<>();

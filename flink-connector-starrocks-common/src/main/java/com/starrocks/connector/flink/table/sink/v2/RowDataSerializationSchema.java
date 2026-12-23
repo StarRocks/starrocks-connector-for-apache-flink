@@ -64,6 +64,8 @@ public class RowDataSerializationSchema<T> implements RecordSerializationSchema<
         this.serializer.open(new StarRocksISerializer.SerializerContext(jsonWrapper));
         this.rowTransformer.setRuntimeContext(null);
         this.rowTransformer.setFastJsonWrapper(jsonWrapper);
+        // Only the flexible partial update counters use it, so a caller without a context still works.
+        this.rowTransformer.setMetricGroup(context == null ? null : context.getMetricGroup());
         this.reusableRowData = new DefaultStarRocksRowData();
         reusableRowData.setDatabase(databaseName);
         reusableRowData.setTable(tableName);
@@ -85,6 +87,11 @@ public class RowDataSerializationSchema<T> implements RecordSerializationSchema<
         String serializedRow = serializer.serialize(rowTransformer.transform(record, supportUpsertDelete));
         reusableRowData.setRow(serializedRow);
         return reusableRowData;
+    }
+
+    /** Whether the rows leave out the columns that hold the unavailable value of a flexible partial update. */
+    public boolean hasFlexibleRowProjection() {
+        return rowTransformer.hasFlexibleRowProjection();
     }
 
     @Override
