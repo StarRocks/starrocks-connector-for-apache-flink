@@ -24,7 +24,7 @@ public class StarRocksDelimiterParser {
         if (sp == null || sp.length() == 0) {
             return dSp;
         }
-        if (!sp.toUpperCase().startsWith("\\X")) {
+        if (!sp.regionMatches(true, 0, "\\x", 0, 2) && !sp.regionMatches(true, 0, "0x", 0, 2)) {
             return sp;
         }
         String hexStr = sp.substring(2);
