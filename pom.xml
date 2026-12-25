@@ -599,6 +599,7 @@ limitations under the License.
                         <exclude>**/target/**</exclude>
                         <exclude>docs/**</exclude>
                         <exclude>README.md</exclude>
+                        <exclude>CONTRIBUTING.md</exclude>
                         <exclude>.github/**</exclude>
                         <exclude>SECURITY.md</exclude>
                         <exclude>.cursor/**</exclude>
