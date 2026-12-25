@@ -21,6 +21,12 @@ import static org.junit.Assert.assertTrue;
 public class StarRocksDynamicTableSinkFactoryOptionsTest {
 
     @Test
+    public void testLabelVersionRegisteredWithTableFactory() {
+        assertTrue(new StarRocksDynamicTableSinkFactory().optionalOptions().stream()
+                .anyMatch(option -> option.key().equals("sink.label.include-version")));
+    }
+
+    @Test
     public void testMultiTableMaxTxnBytesRegisteredWithTableFactory() {
         // Without this registration the SQL/Table API would reject the option as unknown.
         assertTrue(new StarRocksDynamicTableSinkFactory().optionalOptions()

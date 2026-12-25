@@ -31,6 +31,7 @@ import com.starrocks.connector.flink.table.sink.ExactlyOnceLabelGeneratorFactory
 import com.starrocks.connector.flink.table.sink.ExactlyOnceLabelGeneratorSnapshot;
 import com.starrocks.connector.flink.table.sink.StarRocksSinkOptions;
 import com.starrocks.connector.flink.table.sink.StarRocksSinkSemantic;
+import com.starrocks.connector.flink.tools.EnvUtils;
 import com.starrocks.data.load.stream.mergecommit.MetricListener;
 import com.starrocks.data.load.stream.v2.StreamLoadListener;
 import com.starrocks.data.load.stream.v2.StreamLoadManagerV2;
@@ -56,7 +57,8 @@ public class StarRocksWriterRestoreTest {
             @Injectable MetricGroup metricGroup,
             @Injectable SerializationSchema.InitializationContext schemaContext) throws Exception {
         ExactlyOnceLabelGeneratorSnapshot snapshot = new ExactlyOnceLabelGeneratorSnapshot(
-                5L, "test_db", "test_table", LABEL_PREFIX, 1, 0, 42L);
+                5L, "test_db", "test_table", LABEL_PREFIX + "-v" + EnvUtils.getSRFCVersion().replace('.', '_'),
+                1, 0, 42L);
         StarRocksWriter<Object> writer = new StarRocksWriter<>(
                 sinkOptions(),
                 5L,

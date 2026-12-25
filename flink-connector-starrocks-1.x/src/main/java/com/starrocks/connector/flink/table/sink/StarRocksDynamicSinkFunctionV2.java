@@ -219,13 +219,14 @@ public class StarRocksDynamicSinkFunctionV2<T> extends StarRocksDynamicSinkFunct
                 sinkOptions.getSemantic() == StarRocksSinkSemantic.AT_LEAST_ONCE ||
                 !sinkOptions.isEnableExactlyOnceLabelGen()) {
             labelGeneratorFactory = new LabelGeneratorFactory.DefaultLabelGeneratorFactory(
-                    labelPrefix == null ? "flink" : labelPrefix);
+                    StreamLoadLabelPrefix.forUuid(sinkOptions));
         } else {
             this.exactlyOnceLabelFactory = new ExactlyOnceLabelGeneratorFactory(
                     labelPrefix,
                     getRuntimeContext().getNumberOfParallelSubtasks(),
                     getRuntimeContext().getIndexOfThisSubtask(),
-                    restoredCheckpointId);
+                    restoredCheckpointId,
+                    sinkOptions.isLabelVersionEnabled());
             exactlyOnceLabelFactory.restore(restoredGeneratorSnapshots);
             labelGeneratorFactory = exactlyOnceLabelFactory;
         }

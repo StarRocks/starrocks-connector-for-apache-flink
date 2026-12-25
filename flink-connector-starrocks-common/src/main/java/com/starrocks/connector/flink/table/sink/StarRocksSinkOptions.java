@@ -82,7 +82,11 @@ public class StarRocksSinkOptions implements Serializable {
             .withDescription("Version of the sink");
 
     public static final ConfigOption<String> SINK_LABEL_PREFIX = ConfigOptions.key("sink.label-prefix")
-            .stringType().noDefaultValue().withDescription("The prefix of the stream load label. Available values are within [-_A-Za-z0-9]");
+            .stringType().noDefaultValue().withDescription("User prefix of the Stream Load label. Allowed characters are " +
+                    "[-_A-Za-z0-9]. The optional connector version follows this prefix.");
+    public static final ConfigOption<Boolean> SINK_LABEL_INCLUDE_VERSION = ConfigOptions.key("sink.label.include-version")
+            .booleanType().defaultValue(true).withDescription("Include the connector version (for example, v1_2_18) in " +
+                    "generated Stream Load labels when it fits within 128 characters. Does not affect Merge Commit.");
     public static final ConfigOption<Integer> SINK_CONNECT_TIMEOUT = ConfigOptions.key("sink.connect.timeout-ms")
             .intType().defaultValue(30000).withDescription("Timeout in millisecond for connecting to the `load-url`.");
 
@@ -201,7 +205,7 @@ public class StarRocksSinkOptions implements Serializable {
 
     public static final ConfigOption<Boolean> SINK_ENABLE_EXACTLY_ONCE_LABEL_GEN = ConfigOptions.key("sink.exactly-once.enable-label-gen")
             .booleanType().defaultValue(true).withDescription("Only available when using exactly-once and sink.label-prefix is set. " +
-                    "When it's true, the connector will generate label in the format '{labelPrefix}-{tableName}-{subtaskIndex}-{id}'. " +
+                    "When true, the label format is '{labelPrefix}[-{version}]-{tableName}-{subtaskIndex}-{id}'. " +
                     "This format could be used to track lingering transactions.");
 
     public static final ConfigOption<Boolean> SINK_ABORT_LINGERING_TXNS = ConfigOptions.key("sink.exactly-once.enable-abort-lingering-txn")
@@ -366,6 +370,10 @@ public class StarRocksSinkOptions implements Serializable {
 
     public String getLabelPrefix() {
         return tableOptions.getOptional(SINK_LABEL_PREFIX).orElse(null);
+    }
+
+    public boolean isLabelVersionEnabled() {
+        return tableOptions.get(SINK_LABEL_INCLUDE_VERSION);
     }
 
     public int getSinkMaxRetries() {

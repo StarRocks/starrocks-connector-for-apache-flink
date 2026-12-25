@@ -18,6 +18,7 @@ import com.starrocks.connector.flink.connection.StarRocksJdbcConnectionOptions;
 import com.starrocks.connector.flink.connection.StarRocksJdbcConnectionProvider;
 import com.starrocks.connector.flink.table.sink.StarRocksSinkOptions;
 import com.starrocks.connector.flink.table.sink.StarRocksSinkSemantic;
+import com.starrocks.connector.flink.table.sink.StreamLoadLabelPrefix;
 import com.starrocks.connector.flink.tools.JsonWrapper;
 import org.apache.flink.api.common.functions.RuntimeContext;
 import org.apache.flink.metrics.Counter;
@@ -228,7 +229,8 @@ public class StarRocksSinkManager implements Serializable {
         try {
             if (0 == records.length) return;
             String bufferKey = String.format("%s,%s", database, table);
-            StarRocksSinkBufferEntity bufferEntity = bufferMap.computeIfAbsent(bufferKey, k -> new StarRocksSinkBufferEntity(database, table, sinkOptions.getLabelPrefix()));
+            StarRocksSinkBufferEntity bufferEntity = bufferMap.computeIfAbsent(bufferKey,
+                    k -> new StarRocksSinkBufferEntity(database, table, StreamLoadLabelPrefix.forLegacyUuid(sinkOptions)));
             for (String record : records) {
                 byte[] bts = record.getBytes(StandardCharsets.UTF_8);
                 bufferEntity.addToBuffer(bts);
