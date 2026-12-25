@@ -36,8 +36,10 @@ public class EnvUtils {
         private static final Properties instance = loadProperties();
         public static Properties loadProperties() {
             Properties props = new Properties();
-            try {
-                props.load(SRFCPropertiesHolder.class.getClassLoader().getResourceAsStream("srfc.properties"));
+            try (InputStream in = SRFCPropertiesHolder.class.getClassLoader().getResourceAsStream("srfc.properties")) {
+                if (in != null) {
+                    props.load(in);
+                }
             } catch (IOException e) {
                 logger.warn("load srfc properties failed.", e);
             }

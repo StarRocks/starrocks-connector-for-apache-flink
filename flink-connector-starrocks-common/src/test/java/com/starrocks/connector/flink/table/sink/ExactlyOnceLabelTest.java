@@ -38,6 +38,15 @@ import static org.junit.Assert.assertSame;
 public class ExactlyOnceLabelTest {
 
     @Test
+    public void testLabelVersionToken() {
+        assertEquals("v1_2_18", StreamLoadLabelPrefix.versionToken("1.2.18"));
+        assertEquals("v1_2_18-SNAPSHOT", StreamLoadLabelPrefix.versionToken("1.2.18-SNAPSHOT"));
+        assertEquals("", StreamLoadLabelPrefix.versionToken(""));
+        assertEquals("", StreamLoadLabelPrefix.versionToken("${srfc.version}"));
+        assertEquals("", StreamLoadLabelPrefix.versionToken("1.2.18+local"));
+    }
+
+    @Test
     public void testGenerator() {
         ExactlyOnceLabelGenerator generator = new ExactlyOnceLabelGenerator(
                 "test_label",

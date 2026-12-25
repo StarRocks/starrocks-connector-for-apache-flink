@@ -22,6 +22,7 @@ package com.starrocks.connector.flink.table.sink;
 
 import com.starrocks.connector.flink.manager.StarRocksSinkTable;
 import com.starrocks.connector.flink.table.sink.LingeringTransactionAborterTest.MockStreamLoader;
+import com.starrocks.connector.flink.tools.EnvUtils;
 import com.starrocks.data.load.stream.LabelGeneratorFactory;
 import com.starrocks.data.load.stream.StreamLoadSnapshot;
 import com.starrocks.data.load.stream.StreamLoader;
@@ -59,7 +60,7 @@ public class StarRocksDynamicSinkFunctionV2Test {
         // The job also writes to db.other, which is not in the sink options. It failed before its
         // first checkpoint completed, and had begun a transaction on db.other with label number 1,
         // where a job that does not restore from a checkpoint begins the labels of a table.
-        String lingeringLabel = "prefix-other-0-1";
+        String lingeringLabel = "prefix-v" + EnvUtils.getSRFCVersion().replace('.', '_') + "-other-0-1";
         streamLoader.addLabelStatus("db", "other", lingeringLabel, TransactionStatus.PREPARED);
 
         StarRocksDynamicSinkFunctionV2<Object> sink = new StarRocksDynamicSinkFunctionV2<>(sinkOptions);
@@ -67,7 +68,7 @@ public class StarRocksDynamicSinkFunctionV2Test {
                      new OneInputStreamOperatorTestHarness<>(new StreamSink<>(sink))) {
             harness.open();
 
-            factoryGivenToManager.get().create("db", "other");
+            assertEquals(lingeringLabel, factoryGivenToManager.get().create("db", "other").next());
             assertEquals(TransactionStatus.ABORTED, streamLoader.getLoadStatus("db", "other", lingeringLabel));
         }
     }

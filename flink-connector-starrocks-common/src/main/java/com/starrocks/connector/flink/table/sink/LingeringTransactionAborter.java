@@ -29,18 +29,18 @@ import org.slf4j.LoggerFactory;
 
 import javax.annotation.Nullable;
 
-import java.util.ArrayList;
-import java.util.HashSet;
+import java.util.Collection;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 
 /** Abort lingering transactions according. */
 public class LingeringTransactionAborter {
 
     private static final Logger LOG = LoggerFactory.getLogger(LingeringTransactionAborter.class);
 
+    // The configured prefix, before adding the optional version for a particular table.
     private final String currentLabelPrefix;
     private final long restoredCheckpointId;
     private final int subtaskIndex;
@@ -54,8 +54,8 @@ public class LingeringTransactionAborter {
     // the first write to it.
     @Nullable
     private final ExactlyOnceLabelGeneratorFactory labelGeneratorFactory;
-    // The tables whose labels with the current label prefix this subtask has checked
-    private final Set<Tuple2<String, String>> checkedDbTables = new HashSet<>();
+    // A checkpoint can contain both versioned and unversioned prefixes, depending on table name length.
+    private final Map<Tuple2<String, String>, String> checkedPrefixes = new HashMap<>();
 
     public LingeringTransactionAborter(
             String currentLabelPrefix,
@@ -84,9 +84,6 @@ public class LingeringTransactionAborter {
 
     public void execute() throws Exception {
         Map<ExactlyOnceLabelGenerator.LabelDbTableSubtask, ExactlyOnceLabelGeneratorSnapshot> map = new LinkedHashMap<>();
-        Set<String> oldLabelPrefixes = new HashSet<>();
-        // The tables in the snapshots of this subtask index with the current label prefix
-        Set<Tuple2<String, String>> ownSnapshotDbTables = new HashSet<>();
         for (ExactlyOnceLabelGeneratorSnapshot snapshot : snapshots) {
             // sanity check that the checkpoint id of the snapshot should be the same with the restoredCheckpointId
             if (snapshot.getCheckpointId() != restoredCheckpointId) {
@@ -102,20 +99,9 @@ public class LingeringTransactionAborter {
                 LOG.warn("Find duplicate snapshot, old snapshot: {}, new snapshot: {}", oldSnapshot, snapshot);
             }
             map.put(meta, snapshot);
-            oldLabelPrefixes.add(snapshot.getLabelPrefix());
-            if (snapshot.getLabelPrefix().equals(currentLabelPrefix) && snapshot.getSubTaskIndex() == subtaskIndex) {
-                ownSnapshotDbTables.add(Tuple2.of(snapshot.getDb(), snapshot.getTable()));
-            }
         }
 
-        // Sanity check that the label prefix should be same for all snapshots
-        if (oldLabelPrefixes.size() > 1) {
-            LOG.warn("There are multiple label prefix, {}", oldLabelPrefixes);
-        }
-        abortSnapshotLabelPrefix(new ArrayList<>(map.values()));
-        // This subtask begins the labels of these tables from its snapshots, which
-        // abortSnapshotLabelPrefix has checked
-        checkedDbTables.addAll(ownSnapshotDbTables);
+        abortSnapshotLabelPrefix(map.values());
 
         // For a table in the sink options without a snapshot of this subtask index with the current
         // label prefix, this subtask begins its labels from restoredCheckpointId + 1, so check them for
@@ -134,7 +120,7 @@ public class LingeringTransactionAborter {
         }
     }
 
-    private void abortSnapshotLabelPrefix(List<ExactlyOnceLabelGeneratorSnapshot> snapshots) throws Exception {
+    private void abortSnapshotLabelPrefix(Collection<ExactlyOnceLabelGeneratorSnapshot> snapshots) throws Exception {
         for (ExactlyOnceLabelGeneratorSnapshot snapshot : snapshots) {
             // if checkNumTxns is negative, execute until finding the first txn that does not need abort
             long endId = checkNumTxns < 0 ? Long.MAX_VALUE : snapshot.getNextId() + checkNumTxns;
@@ -169,6 +155,9 @@ public class LingeringTransactionAborter {
                     throw new Exception(errMsg, e);
                 }
             }
+            if (snapshot.getSubTaskIndex() == subtaskIndex) {
+                checkedPrefixes.put(Tuple2.of(snapshot.getDb(), snapshot.getTable()), snapshot.getLabelPrefix());
+            }
         }
     }
 
@@ -178,7 +167,9 @@ public class LingeringTransactionAborter {
     // subtasks do if this one does. If not, it does not begin transactions with these labels, and this
     // subtask checks them.
     private boolean isCheckedByAnotherRunningSubtask(ExactlyOnceLabelGeneratorSnapshot snapshot) {
-        return snapshot.getLabelPrefix().equals(currentLabelPrefix)
+        // Without its own snapshot the other subtask checks both the effective and pre-upgrade labels.
+        return (snapshot.getLabelPrefix().equals(labelPrefixFor(snapshot.getTable()))
+                        || snapshot.getLabelPrefix().equals(currentLabelPrefix))
                 && snapshot.getSubTaskIndex() != subtaskIndex
                 && snapshot.getSubTaskIndex() < numberOfSubtasks
                 && (labelGeneratorFactory != null
@@ -193,19 +184,30 @@ public class LingeringTransactionAborter {
      */
     synchronized void abortLingeringTransactions(String db, String table) throws Exception {
         Tuple2<String, String> dbTable = Tuple2.of(db, table);
-        if (checkedDbTables.contains(dbTable)) {
+        String prefix = labelPrefixFor(table);
+        String checkedPrefix = checkedPrefixes.get(dbTable);
+        if (prefix.equals(checkedPrefix)) {
             return;
         }
-        abortCurrentLabelPrefix(db, table);
-        checkedDbTables.add(dbTable);
+        // A previous run may have first written this table before it could checkpoint a prefix.
+        // On upgrade, check the pre-version label as well as the label we are about to use.
+        if (checkedPrefix == null && !prefix.equals(currentLabelPrefix)) {
+            abortFromCheckpoint(db, table, currentLabelPrefix);
+        }
+        abortFromCheckpoint(db, table, prefix);
+        checkedPrefixes.put(dbTable, prefix);
     }
 
-    private void abortCurrentLabelPrefix(String db, String table) throws Exception {
+    private String labelPrefixFor(String table) {
+        return labelGeneratorFactory == null ? currentLabelPrefix : labelGeneratorFactory.labelPrefixFor(table);
+    }
+
+    private void abortFromCheckpoint(String db, String table, String prefix) throws Exception {
         // if checkNumTxns is negative, execute until find the first txn that does not need abort
         // The start checkpoint
         long endId = checkNumTxns < 0 ? Long.MAX_VALUE : restoredCheckpointId + 1 + checkNumTxns;
         for (long id = restoredCheckpointId + 1; id < endId; id++) {
-            String label = ExactlyOnceLabelGenerator.genLabel(currentLabelPrefix, table, subtaskIndex, id);
+            String label = ExactlyOnceLabelGenerator.genLabel(prefix, table, subtaskIndex, id);
             try {
                 boolean result = tryAbortTransaction(db, table, label);
                 if (result) {

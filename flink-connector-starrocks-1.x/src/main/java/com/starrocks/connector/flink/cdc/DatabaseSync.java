@@ -173,6 +173,8 @@ public abstract class DatabaseSync {
                 .withProperty("sink.semantic", "exactly-once")
                 .withProperty("sink.version", "V2")
                 .withProperty("sink.label-prefix", labelPrefix)
+                .withProperty(StarRocksSinkOptions.SINK_LABEL_INCLUDE_VERSION.key(),
+                        String.valueOf(sinkConfig.get(StarRocksSinkOptions.SINK_LABEL_INCLUDE_VERSION)))
                 .withProperty("sink.properties.format", "json")
                 .withProperty("sink.properties.strip_outer_array", "true")
                 .withProperty("sink.properties.ignore_json_size", "true")

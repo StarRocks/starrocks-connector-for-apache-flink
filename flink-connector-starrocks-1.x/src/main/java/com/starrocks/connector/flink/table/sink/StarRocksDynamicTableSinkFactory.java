@@ -77,6 +77,7 @@ public class StarRocksDynamicTableSinkFactory implements DynamicTableSinkFactory
         optionalOptions.add(StarRocksSinkOptions.SINK_AT_LEAST_ONCE_USE_TRANSACTION_LOAD);
         optionalOptions.add(StarRocksSinkOptions.SINK_PARALLELISM);
         optionalOptions.add(StarRocksSinkOptions.SINK_LABEL_PREFIX);
+        optionalOptions.add(StarRocksSinkOptions.SINK_LABEL_INCLUDE_VERSION);
         optionalOptions.add(StarRocksSinkOptions.SINK_CONNECT_TIMEOUT);
         optionalOptions.add(StarRocksSinkOptions.SINK_SOCKET_TIMEOUT);
         optionalOptions.add(StarRocksSinkOptions.SINK_WAIT_FOR_CONTINUE_TIMEOUT);

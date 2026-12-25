@@ -39,6 +39,7 @@ public class ExactlyOnceLabelGeneratorFactory implements LabelGeneratorFactory {
     private static final Logger LOG = LoggerFactory.getLogger(ExactlyOnceLabelGeneratorFactory.class);
 
     private final String labelPrefix;
+    private final boolean includeVersion;
     private final int numberOfSubtasks;
     private final int subtaskIndex;
     private final long restoreCheckpointId;
@@ -49,7 +50,13 @@ public class ExactlyOnceLabelGeneratorFactory implements LabelGeneratorFactory {
     private LingeringTransactionAborter lingeringTransactionAborter;
 
     public ExactlyOnceLabelGeneratorFactory(String labelPrefix, int numberOfSubtasks, int subtaskIndex, long restoreCheckpointId) {
+        this(labelPrefix, numberOfSubtasks, subtaskIndex, restoreCheckpointId, false);
+    }
+
+    public ExactlyOnceLabelGeneratorFactory(String labelPrefix, int numberOfSubtasks, int subtaskIndex,
+                                            long restoreCheckpointId, boolean includeVersion) {
         this.labelPrefix = labelPrefix;
+        this.includeVersion = includeVersion;
         this.numberOfSubtasks = numberOfSubtasks;
         this.subtaskIndex = subtaskIndex;
         this.restoreCheckpointId = restoreCheckpointId;
@@ -60,6 +67,11 @@ public class ExactlyOnceLabelGeneratorFactory implements LabelGeneratorFactory {
 
     synchronized void setLingeringTransactionAborter(LingeringTransactionAborter lingeringTransactionAborter) {
         this.lingeringTransactionAborter = lingeringTransactionAborter;
+    }
+
+    // The generator checkpoints this exact prefix. Cleanup must use the same per-table length decision.
+    String labelPrefixFor(String table) {
+        return includeVersion ? StreamLoadLabelPrefix.forExactlyOnce(labelPrefix, table) : labelPrefix;
     }
 
     @Override
@@ -77,7 +89,7 @@ public class ExactlyOnceLabelGeneratorFactory implements LabelGeneratorFactory {
                 }
                 // use restoreCheckpointId + 1 as the initial id rather than 0 to avoid
                 // conflicts because the same labelPrefix is switched repeatedly
-                generator = new ExactlyOnceLabelGenerator(labelPrefix, db, table,
+                generator = new ExactlyOnceLabelGenerator(labelPrefixFor(table), db, table,
                         numberOfSubtasks, subtaskIndex, restoreCheckpointId + 1);
                 tableMap.put(table, generator);
                 LOG.info("Create label generator: {}", generator);
@@ -98,7 +110,8 @@ public class ExactlyOnceLabelGeneratorFactory implements LabelGeneratorFactory {
     public synchronized void restore(List<ExactlyOnceLabelGeneratorSnapshot> snapshots) {
         Map<ExactlyOnceLabelGenerator.LabelDbTableSubtask, ExactlyOnceLabelGeneratorSnapshot> map = new HashMap<>();
         for (ExactlyOnceLabelGeneratorSnapshot snapshot : snapshots) {
-            if (snapshot.getSubTaskIndex() != subtaskIndex || !snapshot.getLabelPrefix().equals(labelPrefix)) {
+            if (snapshot.getSubTaskIndex() != subtaskIndex
+                    || !snapshot.getLabelPrefix().equals(labelPrefixFor(snapshot.getTable()))) {
                 LOG.info("Skip snapshot: {}", snapshot);
                 continue;
             }
@@ -117,7 +130,8 @@ public class ExactlyOnceLabelGeneratorFactory implements LabelGeneratorFactory {
 
         for (ExactlyOnceLabelGeneratorSnapshot snapshot : map.values()) {
             ExactlyOnceLabelGenerator generator = new ExactlyOnceLabelGenerator(
-                    labelPrefix, snapshot.getDb(), snapshot.getTable(), numberOfSubtasks, subtaskIndex, snapshot.getNextId());
+                    snapshot.getLabelPrefix(), snapshot.getDb(), snapshot.getTable(),
+                    numberOfSubtasks, subtaskIndex, snapshot.getNextId());
             labelGenerators.computeIfAbsent(snapshot.getDb(), key -> new HashMap<>())
                     .put(snapshot.getTable(), generator);
             LOG.info("Restore snapshot: {}, generator: {}", snapshot, generator);

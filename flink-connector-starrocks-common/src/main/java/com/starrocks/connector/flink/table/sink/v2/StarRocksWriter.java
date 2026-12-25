@@ -31,6 +31,7 @@ import com.starrocks.connector.flink.table.sink.ExactlyOnceLabelGeneratorSnapsho
 import com.starrocks.connector.flink.table.sink.LingeringTransactionAborter;
 import com.starrocks.connector.flink.table.sink.StarRocksSinkOptions;
 import com.starrocks.connector.flink.table.sink.StarRocksSinkSemantic;
+import com.starrocks.connector.flink.table.sink.StreamLoadLabelPrefix;
 import com.starrocks.connector.flink.tools.EnvUtils;
 import com.starrocks.data.load.stream.LabelGeneratorFactory;
 import com.starrocks.data.load.stream.StreamLoadSnapshot;
@@ -86,13 +87,14 @@ public class StarRocksWriter<InputT> {
                 sinkOptions.getSemantic() == StarRocksSinkSemantic.AT_LEAST_ONCE ||
                 !sinkOptions.isEnableExactlyOnceLabelGen()) {
             this.labelGeneratorFactory = new LabelGeneratorFactory.DefaultLabelGeneratorFactory(
-                    labelPrefix == null ? "flink" : labelPrefix);
+                    StreamLoadLabelPrefix.forUuid(sinkOptions));
         } else {
             exactlyOnceLabelFactory = new ExactlyOnceLabelGeneratorFactory(
                     labelPrefix,
                     numberOfParallelSubtasks,
                     subtaskIndex,
-                    restoredCheckpointId);
+                    restoredCheckpointId,
+                    sinkOptions.isLabelVersionEnabled());
             // Go on from the label numbers in the snapshots, where LingeringTransactionAborter
             // starts to look for lingering transactions.
             exactlyOnceLabelFactory.restore(restoredGeneratorSnapshots);
